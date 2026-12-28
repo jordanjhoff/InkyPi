@@ -150,7 +150,7 @@ def test_cats_only_move_when_the_rest_of_the_page_changes(plugin, monkeypatch):
     assert len(drawn) == 3
 
 
-def test_current_hour_is_highlighted_today_only(plugin):
+def test_current_hour_is_highlighted_across_all_days(plugin):
     def yellow_columns(hour):
         data = {**page(plugin.build_days([], [], NOW, TZ, 16)), "now_hour": hour}
         image, _ = calendar_renderer.render_page((1600, 1200), data, {})
@@ -158,5 +158,5 @@ def test_current_hour_is_highlighted_today_only(plugin):
         return np.flatnonzero((pixels == calendar_renderer.NOW_YELLOW).all(axis=2).any(axis=0))
 
     columns = yellow_columns(17)
-    assert 738 <= columns.min() and columns.max() <= 906
+    assert columns.min() < 745 and columns.max() > 1565
     assert not len(yellow_columns(3))  # outside the visible hours

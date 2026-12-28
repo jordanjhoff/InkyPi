@@ -444,10 +444,10 @@ def _draw_grid(image, data, box, vw, color):
     for x, day in zip(columns, days):
         if day["is_today"]:
             _fill(image, x, grid_top, x + col_w, bottom, TODAY_BLUE, 0.05)
-            row = data["now_hour"] - data["start_hour"]
-            if 0 <= row < total:
-                y = grid_top + row * row_h
-                _fill(image, x + 1, y, x + col_w, y + row_h, NOW_YELLOW)
+        row = data["now_hour"] - data["start_hour"]
+        if 0 <= row < total:
+            y = grid_top + row * row_h
+            _fill(image, x + 1, y, x + col_w, y + row_h, NOW_YELLOW)
         for i in range(1, total + 1):
             line = round(grid_top + i * row_h)
             _fill(image, x + 1, line - 1, x + col_w, line, GRID)

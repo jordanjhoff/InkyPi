@@ -632,7 +632,8 @@ class CustomCalendar(BasePlugin):
         with Image.open(os.path.join(folder, images[index])) as img:
             # the panel is far smaller than a photo, so don't hold on to full size
             img.thumbnail((1600, 1600))
-            return img.convert("RGBA")
+            # cameras store the sensor's view plus a note on how to turn it
+            return ImageOps.exif_transpose(img).convert("RGBA")
 
     def get_cat_image(self, settings):
         asset_dir = os.path.join(os.path.dirname(__file__), "assets")

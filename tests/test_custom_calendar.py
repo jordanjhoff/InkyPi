@@ -196,3 +196,18 @@ def test_grid_and_highlights_survive_on_the_panel(plugin):
     assert ((grid == 0).mean(axis=0) > 0.95).sum() >= 4  # day lines
     assert ((grid == 2).mean(axis=1) > 0.9).sum() > 50  # yellow hour
     assert (panel[32:68, 742:760] == 4).mean() > 0.95  # today's header
+
+
+@pytest.mark.parametrize("orientation,red_corner", [(1, (5, 5)), (3, (-6, -6)), (6, (-6, 5)), (8, (5, -6))])
+def test_album_photos_are_shown_the_right_way_up(plugin, tmp_path, orientation, red_corner):
+    photo = Image.new("RGB", (400, 200), "blue")
+    photo.paste("red", (0, 0, 100, 100))
+    exif = Image.Exif()
+    exif[274] = orientation
+    photo.save(tmp_path / "photo.jpg", exif=exif)
+
+    shown = plugin.get_cat_image({"catMode": "album", "albumPath": str(tmp_path)})
+    assert shown.size == ((400, 200) if orientation in (1, 3) else (200, 400))
+    x, y = (c % size for c, size in zip(red_corner, shown.size))
+    red, _, blue, _ = shown.getpixel((x, y))
+    assert red > 200 and blue < 60

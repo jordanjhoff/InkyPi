@@ -16,12 +16,14 @@ from utils.app_utils import get_font
 
 logger = logging.getLogger(__name__)
 
-GRID = (0x99, 0x99, 0x99)
-PANEL_BORDER = (0xBB, 0xBB, 0xBB)
-# The panel's own red and yellow, so they print solid instead of dithered
+# The e-ink panel has six colours. Thin gray lines and pale tints vanish when the
+# driver converts to them, so lines and text are black, and highlights use the
+# panel's own colours, which print solid instead of dithered.
+GRID = (0, 0, 0)
 NOW_RED = (205, 36, 37)
 NOW_YELLOW = (231, 222, 35)
-TODAY_BLUE = (37, 99, 235)
+TODAY_BLUE = (30, 29, 174)
+WHITE = (255, 255, 255)
 
 GUTTER_W = 52
 
@@ -146,7 +148,7 @@ class TextStyle:
     def width(self, text):
         return sum(self._run_width(*run) for run in self._runs(text))
 
-    def draw(self, image, x, y, text, color, opacity=1.0):
+    def draw(self, image, x, y, text, color):
         """Draw one line whose line box starts at (x, y). Returns the end x."""
         baseline = round(y + self.baseline)
         for kind, font, chunk in self._runs(text):
@@ -154,20 +156,19 @@ class TextStyle:
             if kind == "emoji":
                 self._draw_emoji(image, x, baseline, font, chunk, width)
             else:
-                self._draw_run(image, x, baseline, font, chunk, color, opacity)
+                self._draw_run(image, x, baseline, font, chunk, color)
             x += width
         return x
 
     @staticmethod
-    def _draw_run(image, x, baseline, font, text, color, opacity):
-        # Drawn through a mask because Pillow ignores alpha in a text colour.
+    def _draw_run(image, x, baseline, font, text, color):
         x0, y0, x1, y1 = font.getbbox(text, anchor="ls")
         origin = (int(x + x0) - 1, int(baseline + y0) - 1)
         size = (int(x1 - x0) + 4, int(y1 - y0) + 4)
         mask = Image.new("L", size, 0)
         ImageDraw.Draw(mask).text(
             (x - origin[0], baseline - origin[1]), text,
-            font=font, fill=round(255 * opacity), anchor="ls",
+            font=font, fill=255, anchor="ls",
         )
         image.paste(color, (*origin, origin[0] + size[0], origin[1] + size[1]), mask)
 
@@ -220,13 +221,11 @@ class TextStyle:
 
 # ── Shapes ───────────────────────────────────────────────────────────────────
 
-def _fill(image, x0, y0, x1, y1, color, opacity=1.0):
+def _fill(image, x0, y0, x1, y1, color):
     """Fill the pixels between two edges, given as fractional coordinates."""
     x0, y0, x1, y1 = round(x0), round(y0), round(x1), round(y1)
     if x1 > x0 and y1 > y0:
-        ImageDraw.Draw(image, "RGBA").rectangle(
-            (x0, y0, x1 - 1, y1 - 1), fill=(*color, round(255 * opacity))
-        )
+        image.paste(color, (x0, y0, x1, y1))
 
 
 def _rounded_mask(size, radius):
@@ -298,7 +297,7 @@ def render_page(dimensions, data, settings, has_picture=False):
 
 def _draw_left(image, data, has_picture, box, vw, color):
     left, top, split, bottom = box
-    _fill(image, split - 1, top, split, bottom, PANEL_BORDER)
+    _fill(image, split - 1, top, split, bottom, GRID)
 
     em = 1.6 * vw
     right = split - 1 - 18
@@ -309,7 +308,7 @@ def _draw_left(image, data, has_picture, box, vw, color):
     y += style.line_height + 2
 
     style = TextStyle(1.25 * em)
-    style.draw(image, left, y, data["full_date"], color, 0.8)
+    style.draw(image, left, y, data["full_date"], color)
     y += style.line_height
 
     if data.get("weather"):
@@ -343,7 +342,7 @@ def _draw_weather(image, weather, left, right, y, vw, em, color):
 
     style = TextStyle(0.95 * em)
     summary = f"Feels like {weather['feels_like_f']}°  ·  Humidity {weather['humidity']}%"
-    style.draw(image, left, y, summary, color, 0.7)
+    style.draw(image, left, y, summary, color)
     y += style.line_height
 
     if weather.get("rain_hours"):
@@ -359,7 +358,7 @@ def _draw_weather(image, weather, left, right, y, vw, em, color):
                 x = left
                 y += value.line_height + 4
             end = label.draw(image, x, y, hour["label"], color)
-            value.draw(image, end + space, y, percent, color, 0.8)
+            value.draw(image, end + space, y, percent, color)
             x += chip + 10
         y += value.line_height
     return y
@@ -407,21 +406,19 @@ def _draw_grid(image, data, box, vw, color):
     _fill(image, left, header_bottom - 1, left + GUTTER_W, header_bottom, GRID)
     for x, day in zip(columns, days):
         if day["is_today"]:
-            _fill(image, x, top, x + col_w, header_bottom, TODAY_BLUE, 0.12)
+            _fill(image, x, top, x + col_w, header_bottom, TODAY_BLUE)
         _fill(image, x, header_bottom - 1, x + col_w, header_bottom, GRID)
         _fill(image, x, top, x + 1, header_bottom, GRID)
         text_x = x + 1 + (col_w - 1 - header.width(day["header"])) / 2
-        header.draw(image, text_x, top + 4, day["header"], color)
+        header.draw(image, text_x, top + 4, day["header"], WHITE if day["is_today"] else color)
 
     # Row 2: all-day events
-    _fill(image, left, grid_top - 1, left + GUTTER_W, grid_top, GRID, 0.7)
+    _fill(image, left, grid_top - 1, left + GUTTER_W, grid_top, GRID)
     label_x = left + GUTTER_W - 4 - small.width("all-day")
     small.draw(
-        image, label_x, header_bottom + (all_day_h - 1 - small.line_height) / 2, "all-day", color, 0.7
+        image, label_x, header_bottom + (all_day_h - 1 - small.line_height) / 2, "all-day", color
     )
     for x, day in zip(columns, days):
-        if day["is_today"]:
-            _fill(image, x, header_bottom, x + col_w, grid_top, TODAY_BLUE, 0.05)
         _fill(image, x, grid_top - 1, x + col_w, grid_top, GRID)
         _fill(image, x, header_bottom, x + 1, grid_top, GRID)
         y = header_bottom + 2
@@ -439,11 +436,9 @@ def _draw_grid(image, data, box, vw, color):
         if hour == data["now_hour"]:
             _draw_now_label(image, left, y, _hour_label(hour), 0.85 * em)
         else:
-            hour_style.draw(image, left, y + 1, _hour_label(hour), color, 0.75)
+            hour_style.draw(image, left, y + 1, _hour_label(hour), color)
 
     for x, day in zip(columns, days):
-        if day["is_today"]:
-            _fill(image, x, grid_top, x + col_w, bottom, TODAY_BLUE, 0.05)
         row = data["now_hour"] - data["start_hour"]
         if 0 <= row < total:
             y = grid_top + row * row_h
@@ -464,7 +459,7 @@ def _draw_now_label(image, left, y, label, size):
     style = TextStyle(size, bold=True, line_height=1.0)
     box = (left - 4, y, left + style.width(label) + 4, y + size + 8)
     _paste_box(image, box, NOW_RED, 4, lambda tile, dx, dy: style.draw(
-        tile, left - dx, y + 4 - dy, label, (255, 255, 255)
+        tile, left - dx, y + 4 - dy, label, WHITE
     ))
 
 
@@ -513,6 +508,6 @@ def _draw_timed(image, event, data, column, em):
             y += title_style.line_height
         if show_time:
             time_style = TextStyle(scale * em * 0.88, line_height=line_height)
-            time_style.draw(tile, x - dx, y + 2 - dy, event["start_label"], text_color, 0.88)
+            time_style.draw(tile, x - dx, y + 2 - dy, event["start_label"], text_color)
 
     _paste_box(image, (x0, y0, x1, y1), color, 4, content, border=True)

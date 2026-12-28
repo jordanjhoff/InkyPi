@@ -22,6 +22,7 @@ from plugins.custom_calendar import calendar_renderer
 from utils.app_utils import resolve_path
 
 _events_cache = {}  # {url: (fingerprint, events)}
+_weather_cache = {}  # {fingerprint of the page without weather: weather shown}
 _picture_cache = {}  # {page fingerprint: picture}, most recent last
 _sprite_cache = {}  # {filepath: [(col, row), ...]}
 
@@ -104,6 +105,8 @@ class CustomCalendar(BasePlugin):
             "plugin_settings": settings,
         }
 
+        template_params["weather"] = self.steady_weather(template_params)
+
         image = self.draw(dimensions, template_params, settings)
         logger.info(
             "Calendar timings: downloads %.1fs, events %.1fs, drawing %.1fs",
@@ -131,6 +134,40 @@ class CustomCalendar(BasePlugin):
             raise RuntimeError("Failed to render custom calendar.")
         return image
 
+    def steady_weather(self, template_params):
+        """Keep the weather already on screen unless it changed noticeably.
+
+        Weather readings drift constantly, and any difference redraws the whole
+        panel. If something else on the page changed, a redraw is due anyway, so
+        the latest reading is used. A failed download also keeps what's shown.
+        """
+        weather = template_params["weather"]
+        rest = {k: v for k, v in template_params.items() if k != "weather"}
+        fingerprint = hashlib.sha256(json.dumps(rest, sort_keys=True, default=str).encode()).digest()
+        shown = _weather_cache.pop(fingerprint, None)
+        if shown and not (weather and self._weather_changed(shown, weather)):
+            weather = shown
+        _weather_cache[fingerprint] = weather
+        self._trim(_weather_cache)
+        return weather
+
+    def _weather_changed(self, old, new):
+        old_rain = {h["label"]: h["pct"] for h in old["rain_hours"]}
+        new_rain = {h["label"]: h["pct"] for h in new["rain_hours"]}
+        return (
+            old["condition_text"] != new["condition_text"]
+            or old["icon_path"] != new["icon_path"]
+            or abs(old["temp_f"] - new["temp_f"]) >= 2
+            or abs(old["feels_like_f"] - new["feels_like_f"]) >= 4
+            or abs(old["humidity"] - new["humidity"]) >= 15
+            or old_rain.keys() != new_rain.keys()
+            or any(abs(pct - new_rain[label]) >= 20 for label, pct in old_rain.items())
+        )
+
+    def _trim(self, cache):
+        while len(cache) > 4:  # enough for several calendars in a playlist
+            del cache[next(iter(cache))]
+
     def get_picture(self, settings, page):
         """Return the picture to show with this page (its content, as bytes).
 
@@ -144,8 +181,7 @@ class CustomCalendar(BasePlugin):
         fingerprint = hashlib.sha256(page + choice.encode()).digest()
         picture = _picture_cache.pop(fingerprint, None) or self.get_cat_image(settings)
         _picture_cache[fingerprint] = picture
-        while len(_picture_cache) > 4:  # enough for several calendars in a playlist
-            del _picture_cache[next(iter(_picture_cache))]
+        self._trim(_picture_cache)
         return picture
 
     def _to_data_uri(self, image):

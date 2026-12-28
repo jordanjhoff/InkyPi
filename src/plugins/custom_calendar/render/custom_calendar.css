@@ -1,3 +1,4 @@
+/* Lines and text are black because pale colours vanish on a six-colour panel. */
 /* ── Base height fill ── */
 html, body { height: 100%; overflow: hidden; }
 .container  { height: 100%; overflow: hidden; }
@@ -20,7 +21,7 @@ html, body { height: 100%; overflow: hidden; }
   display: flex;
   flex-direction: column;
   padding: 8px 18px 8px 0;
-  border-right: 1.5px solid #bbb;
+  border-right: 1.5px solid #000;
   overflow: hidden;
   font-size: 1.6vw;
 }
@@ -35,7 +36,6 @@ html, body { height: 100%; overflow: hidden; }
 .cc-full-date {
   font-size: 1.25em;
   margin-top: 2px;
-  opacity: 0.8;
 }
 
 .cc-time {
@@ -82,7 +82,6 @@ html, body { height: 100%; overflow: hidden; }
 .cc-sub {
   font-size: 0.95em;
   margin-top: 4px;
-  opacity: 0.7;
 }
 
 /* ════════════════════════════════════
@@ -105,7 +104,7 @@ html, body { height: 100%; overflow: hidden; }
 
 /* ── Column headers (row 1) ── */
 .cc-gutter-header {
-  border-bottom: 1.5px solid #999;
+  border-bottom: 1.5px solid #000;
 }
 
 .cc-col-header {
@@ -113,29 +112,29 @@ html, body { height: 100%; overflow: hidden; }
   padding: 4px 2px 6px;
   font-weight: 600;
   font-size: 1.0em;
-  border-left: 1px solid #999;
-  border-bottom: 1.5px solid #999;
+  border-left: 1px solid #000;
+  border-bottom: 1.5px solid #000;
 }
 
 .cc-today-header {
-  background: rgba(37,99,235,0.12);
+  background: rgb(30, 29, 174);
+  color: #fff;
   font-weight: 700;
 }
 
 /* ── All-day row (row 2) ── */
 .cc-allday-gutter {
   font-size: 0.85em;
-  opacity: 0.7;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   padding-right: 4px;
-  border-bottom: 1px solid #999;
+  border-bottom: 1px solid #000;
 }
 
 .cc-allday-cell {
-  border-left: 1px solid #999;
-  border-bottom: 1px solid #999;
+  border-left: 1px solid #000;
+  border-bottom: 1px solid #000;
   padding: 2px 3px;
   min-height: 20px;
   overflow: hidden;
@@ -165,7 +164,6 @@ html, body { height: 100%; overflow: hidden; }
   padding-right: 5px;
   padding-top: 1px;
   font-size: 0.85em;
-  opacity: 0.75;
   display: flex;
   align-items: flex-start;
   line-height: 1;
@@ -174,14 +172,10 @@ html, body { height: 100%; overflow: hidden; }
 /* ── Day columns ── */
 .cc-day-col {
   position: relative;
-  border-left: 1px solid #999;
+  border-left: 1px solid #000;
   overflow: visible;
   display: flex;
   flex-direction: column;
-}
-
-.cc-today-tint {
-  background: rgba(37,99,235,0.05);
 }
 
 /* Hour rows sit in normal flow and produce grid lines via border-bottom.
@@ -189,7 +183,7 @@ html, body { height: 100%; overflow: hidden; }
 .cc-hour-row {
   flex: 1;
   min-height: 0;
-  border-bottom: 1px solid #999;
+  border-bottom: 1px solid #000;
   pointer-events: none;
 }
 
@@ -235,14 +229,13 @@ html, body { height: 100%; overflow: hidden; }
 
 .cc-event-time {
   font-size: 0.88em;
-  opacity: 0.88;
   white-space: nowrap;
   margin-top: 2px;
 }
 
 /* ── Divider ── */
 .cc-divider {
-  border-top: 1px solid #999;
+  border-top: 1px solid #000;
   margin: 6px 0;
 }
 
@@ -284,7 +277,6 @@ html, body { height: 100%; overflow: hidden; }
 
 .cc-rain-pct {
   font-weight: 400;
-  opacity: 0.8;
 }
 
 /* ── Current hour ── */

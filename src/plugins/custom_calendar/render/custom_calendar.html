@@ -48,7 +48,7 @@
       <!-- Row 2: all-day events -->
       <div class="cc-gutter cc-allday-gutter">all‑day</div>
       {% for day in days %}
-      <div class="cc-allday-cell{% if day.is_today %} cc-today-tint{% endif %}">
+      <div class="cc-allday-cell">
         {% for ev in day.all_day_events %}
         <div class="cc-event cc-allday-event"
              style="background:{{ ev.color }};color:{{ ev.text_color }}">
@@ -72,7 +72,7 @@
       </div>
 
       {% for day in days %}
-      <div class="cc-day-col{% if day.is_today %} cc-today-tint{% endif %}"
+      <div class="cc-day-col"
            data-date="{{ day.date_iso }}">
 
         <!-- hour rows: flex children that produce border-bottom grid lines -->

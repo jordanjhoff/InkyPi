@@ -160,3 +160,39 @@ def test_current_hour_is_highlighted_across_all_days(plugin):
     columns = yellow_columns(17)
     assert columns.min() < 745 and columns.max() > 1565
     assert not len(yellow_columns(3))  # outside the visible hours
+
+
+def test_small_weather_changes_keep_the_page_as_it_is(plugin):
+    base = {
+        "temp_f": 49, "feels_like_f": 39, "humidity": 80, "condition_text": "Rain",
+        "icon_path": "53d.png", "rain_hours": [{"label": "5pm", "pct": 60}],
+    }
+
+    def shown(rest="same", weather=base):
+        return plugin.steady_weather({"weather": weather, "days": rest, "test": "weather"})
+
+    assert shown() == base
+    assert shown(weather={**base, "temp_f": 50, "humidity": 85}) == base
+    assert shown(weather=None) == base  # a failed download
+    # slow drift is measured from what's on screen, so it can't go unnoticed
+    warmer = {**base, "temp_f": 51}
+    assert shown(weather=warmer) == warmer
+    for change in ({"condition_text": "Overcast"}, {"rain_hours": [{"label": "5pm", "pct": 90}]}):
+        assert shown(weather={**warmer, **change}) == {**warmer, **change}
+    # a redraw for another reason brings the exact reading
+    exact = {**base, "humidity": 81}
+    assert shown("new event", exact) == exact
+
+
+def test_grid_and_highlights_survive_on_the_panel(plugin):
+    """Lines must stay solid once reduced to the Inky Spectra 6 colours."""
+    palette = Image.new("P", (1, 1))
+    palette.putpalette([0, 0, 0, 208, 209, 210, 231, 222, 35, 205, 36, 37, 30, 29, 174, 29, 173, 35])
+    days = plugin.build_days([], [], NOW, TZ, 16)
+    image, _ = calendar_renderer.render_page((1600, 1200), page(days), {})
+    panel = np.array(image.quantize(6, palette=palette, dither=Image.Dither.FLOYDSTEINBERG))
+    grid = panel[120:1170, 740:1570]
+    assert ((grid == 0).mean(axis=1) > 0.95).sum() >= 15  # hour lines
+    assert ((grid == 0).mean(axis=0) > 0.95).sum() >= 4  # day lines
+    assert ((grid == 2).mean(axis=1) > 0.9).sum() > 50  # yellow hour
+    assert (panel[32:68, 742:760] == 4).mean() > 0.95  # today's header

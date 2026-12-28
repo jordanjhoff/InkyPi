@@ -9,6 +9,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date
+from urllib.parse import urlsplit
 
 import numpy as np
 import pytz
@@ -24,6 +25,7 @@ from utils.app_utils import resolve_path
 _events_cache = {}  # {url: (fingerprint, events)}
 _weather_cache = {}  # {fingerprint of the page without weather: weather shown}
 _picture_cache = {}  # {page fingerprint: picture}, most recent last
+_last_rows = {}  # {sprite sheet path: row last shown}, to avoid repeats
 _sprite_cache = {}  # {filepath: [(col, row), ...]}
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,22 @@ WMO_DESCRIPTIONS = {
     85: "Slight snow showers", 86: "Heavy snow showers",
     95: "Thunderstorm", 96: "Thunderstorm w/ hail", 99: "Thunderstorm w/ heavy hail",
 }
+
+
+def describe_failure(error):
+    """Summarise an error without its message, which can contain a private URL.
+
+    The log can be downloaded by anyone on the network.
+    """
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return f"{type(error).__name__} (HTTP {status})" if status else type(error).__name__
+
+
+def site_name(url):
+    try:
+        return urlsplit(url).hostname or "unknown site"
+    except ValueError:
+        return "unknown site"
 
 
 class CustomCalendar(BasePlugin):
@@ -101,6 +119,7 @@ class CustomCalendar(BasePlugin):
             "end_hour": end_hour,
             "total_hours": end_hour - start_hour,
             "now_hour": now.hour,
+            "shortest_event": calendar_renderer.shortest_event(end_hour - start_hour),
             "today_iso": now.date().isoformat(),
             "plugin_settings": settings,
         }
@@ -122,7 +141,8 @@ class CustomCalendar(BasePlugin):
                 image, box = calendar_renderer.render_page(dimensions, template_params, settings, has_picture)
                 picture = self.get_picture(settings, image.tobytes()) if has_picture else None
                 if picture:
-                    calendar_renderer.draw_picture(image, picture, box)
+                    is_photo = settings.get("catMode") == "album"
+                    calendar_renderer.draw_picture(image, picture, box, 0.25 if is_photo else 0)
                 return image
             except Exception:
                 logger.exception("Direct drawing failed, falling back to Chromium")
@@ -171,13 +191,11 @@ class CustomCalendar(BasePlugin):
     def get_picture(self, settings, page):
         """Return the picture to show with this page (its content, as bytes).
 
-        The cats only move when something else on the page changes. Otherwise the
-        image comes out identical and InkyPi skips refreshing the screen.
+        The cats or album photo only change when something else on the page does.
+        Otherwise the image comes out identical and InkyPi skips refreshing the
+        screen.
         """
-        if settings.get("catMode") == "album":
-            return self.get_cat_image(settings)
-
-        choice = f"{settings.get('catMode')}|{settings.get('catColor')}"
+        choice = "|".join(str(settings.get(key)) for key in ("catMode", "catColor", "albumPath"))
         fingerprint = hashlib.sha256(page + choice.encode()).digest()
         picture = _picture_cache.pop(fingerprint, None) or self.get_cat_image(settings)
         _picture_cache[fingerprint] = picture
@@ -224,7 +242,7 @@ class CustomCalendar(BasePlugin):
                 "rain_hours": rain_hours,
             }
         except Exception as e:
-            logger.error(f"OpenMeteo weather request failed: {e}")
+            logger.error(f"OpenMeteo weather request failed: {describe_failure(e)}")
             return None
 
     def _fmt_hour(self, hour):
@@ -341,7 +359,14 @@ class CustomCalendar(BasePlugin):
         costs the earlier event the tail it was not using for its title. Events
         that start at nearly the same time cannot do that without burying a
         title, so they split the column into side-by-side lanes instead.
+
+        Very short events are stretched to fit a title, which is done first so
+        that the extra height counts as an overlap.
         """
+        shortest = calendar_renderer.shortest_event(total_hours)
+        for ev in events:
+            ev["real_end_frac"] = ev["end_frac"]
+            ev["end_frac"] = max(ev["end_frac"], ev["start_frac"] + shortest)
         events.sort(key=lambda e: (e["start_frac"], -e["end_frac"]))
         min_gap = self._STACK_GAP_FRAC * total_hours
 
@@ -426,7 +451,7 @@ class CustomCalendar(BasePlugin):
                     _events_cache[url] = cached
                 events.extend(cached[1])
             except Exception as e:
-                logger.error(f"Failed to parse calendar {url}: {e}")
+                logger.error(f"Failed to parse calendar from {site_name(url)}: {describe_failure(e)}")
         return events
 
     def _parse_calendar(self, text, tz, color, start_dt, end_dt):
@@ -475,7 +500,7 @@ class CustomCalendar(BasePlugin):
                     "text_color": text_color,
                 }
         except Exception as e:
-            logger.warning(f"Failed to parse event: {e}")
+            logger.warning(f"Failed to parse event: {describe_failure(e)}")
             return None
 
     def download_calendar(self, url):
@@ -487,7 +512,7 @@ class CustomCalendar(BasePlugin):
             response.raise_for_status()
             return response.text
         except Exception as e:
-            logger.error(f"Failed to fetch calendar {url}: {e}")
+            logger.error(f"Failed to fetch calendar from {site_name(url)}: {describe_failure(e)}")
             return None
 
     _EVENT_RE = re.compile(r"^BEGIN:VEVENT\r?\n.*?^END:VEVENT[ \t]*(?:\r?\n|\Z)", re.S | re.M)
@@ -569,7 +594,8 @@ class CustomCalendar(BasePlugin):
             _sprite_cache[sheet_path] = (sheet, valid_by_row)
         return _sprite_cache[sheet_path]
 
-    def _pick_sprite(self, sheet_path, state_path, pos_type, allow_box=True):
+    def _pick_sprite(self, sheet_path, pos_type, allow_box=True):
+        """Return a random (sprite, row), avoiding the row used last time."""
         sheet, valid_by_row = self._catalog_sprites(sheet_path)
 
         if pos_type == "furniture":
@@ -583,25 +609,17 @@ class CustomCalendar(BasePlugin):
         if not valid_rows:
             valid_rows = list(valid_by_row.keys())
 
-        last_row = None
-        if os.path.exists(state_path):
-            try:
-                with open(state_path) as f:
-                    last_row = json.load(f).get("row")
-            except Exception:
-                pass
-
+        last_row = _last_rows.get(sheet_path)
         candidates = [r for r in valid_rows if r != last_row] or valid_rows
         chosen_row = random.choice(candidates)
         chosen_col = random.choice(valid_by_row[chosen_row])
 
-        with open(state_path, "w") as f:
-            json.dump({"row": chosen_row}, f)
+        _last_rows[sheet_path] = chosen_row
 
         sprite = sheet.crop((chosen_col*32, chosen_row*32, chosen_col*32+32, chosen_row*32+32))
         if random.random() < 0.5:
             sprite = ImageOps.mirror(sprite)
-        return sprite
+        return sprite, chosen_row
 
     def _remove_background(self, img, tolerance=40):
         pixels = np.array(img)
@@ -631,7 +649,7 @@ class CustomCalendar(BasePlugin):
             json.dump({"index": (index + 1) % len(images)}, f)
         with Image.open(os.path.join(folder, images[index])) as img:
             # the panel is far smaller than a photo, so don't hold on to full size
-            img.thumbnail((1600, 1600))
+            img.thumbnail((1000, 1000))
             # cameras store the sensor's view plus a note on how to turn it
             return ImageOps.exif_transpose(img).convert("RGBA")
 
@@ -654,12 +672,9 @@ class CustomCalendar(BasePlugin):
                 box_used = False
                 for (x, y, pos_type), color in zip(positions, ["white", "grey", "orange"]):
                     sheet_path = os.path.join(asset_dir, f"cat_{color}.png")
-                    state_path = os.path.join(asset_dir, f"cat_state_{color}.json")
                     if not os.path.exists(sheet_path):
                         continue
-                    sprite = self._pick_sprite(sheet_path, state_path, pos_type, allow_box=not box_used)
-                    with open(state_path) as f:
-                        chosen_row = json.load(f).get("row")
+                    sprite, chosen_row = self._pick_sprite(sheet_path, pos_type, allow_box=not box_used)
                     if chosen_row in self._BOX_ROWS:
                         box_used = True
                     sprite_scaled = sprite.resize((cat_size, cat_size), Image.NEAREST)
@@ -672,10 +687,9 @@ class CustomCalendar(BasePlugin):
                 if color == "none":
                     return None
                 sheet_path = os.path.join(asset_dir, f"cat_{color}.png")
-                state_path = os.path.join(asset_dir, f"cat_state_{color}.json")
                 if not os.path.exists(sheet_path):
                     return None
-                sprite = self._pick_sprite(sheet_path, state_path, "floor")
+                sprite, _ = self._pick_sprite(sheet_path, "floor")
                 return sprite.resize((64, 64), Image.NEAREST)
         except Exception as e:
             logger.warning(f"Failed to load cat sprite: {e}")

@@ -84,10 +84,11 @@
         {% for ev in day.timed_events %}
         {%- set raw_top    = (ev.start_frac - start_hour) / total_hours * 100 -%}
         {%- set raw_bottom = (ev.end_frac   - start_hour) / total_hours * 100 -%}
-        {%- set top_pct    = [raw_top,    0  ] | max -%}
+        {%- set min_pct    = shortest_event / total_hours * 100 -%}
+        {%- set top_pct    = [[raw_top, 0] | max, 100 - min_pct] | min -%}
         {%- set bot_pct    = [raw_bottom, 100] | min -%}
-        {%- set h_pct      = [bot_pct - top_pct, 1.5] | max -%}
-        {% if bot_pct > 0 and raw_top < 100 %}
+        {%- set h_pct      = [bot_pct - top_pct, min_pct] | max -%}
+        {% if ev.real_end_frac > start_hour and raw_top < 100 %}
         <div class="cc-event cc-timed-event {{ ev.width_class }}"
              style="top:{{ top_pct | round(2) }}%;height:{{ h_pct | round(2) }}%;left:calc({{ ev.left_pct }}% + 2px);width:calc({{ ev.width_pct }}% - 4px);background:{{ ev.color }};color:{{ ev.text_color }};z-index:{{ loop.index }};">
           <div class="cc-event-title">{{ ev.title }}</div>

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import pytz
+import requests
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -211,3 +212,65 @@ def test_album_photos_are_shown_the_right_way_up(plugin, tmp_path, orientation, 
     x, y = (c % size for c, size in zip(red_corner, shown.size))
     red, _, blue, _ = shown.getpixel((x, y))
     assert red > 200 and blue < 60
+
+
+def test_album_moves_on_only_when_the_page_changes(plugin, tmp_path):
+    for name, color in (("a", "red"), ("b", "lime"), ("c", "blue")):
+        Image.new("RGB", (300, 200), color).save(tmp_path / f"{name}.png")
+    settings = {"catMode": "album", "albumPath": str(tmp_path)}
+
+    def photo(page):
+        return plugin.get_picture(settings, page).getpixel((5, 5))[:3]
+
+    assert photo(b"5pm") == photo(b"5pm") == (255, 0, 0)
+    assert photo(b"6pm") == photo(b"6pm") == (0, 255, 0)
+    assert photo(b"7pm") == (0, 0, 255)
+
+
+@pytest.mark.parametrize("size,filled", [((300, 200), True), ((200, 300), False), ((300, 300), True), ((900, 100), False)])
+def test_photos_are_trimmed_by_a_quarter_at_most(size, filled):
+    page_image = Image.new("RGB", (400, 400), "white")
+    calendar_renderer.draw_picture(page_image, Image.new("RGB", size, "red"), (0, 0, 300, 240), 0.25)
+    red = (np.array(page_image) == (255, 0, 0)).all(axis=2)
+    width, height = red.any(axis=0).sum(), red.any(axis=1).sum()
+    assert width <= 300 and height <= 240
+    assert bool(width >= 298 and height >= 238) is filled
+    if not filled:
+        kept = (width / height) / (size[0] / size[1])
+        assert min(kept, 1 / kept) == pytest.approx(0.75, abs=0.02)
+
+
+def test_private_links_stay_out_of_the_log(plugin, monkeypatch, caplog):
+    class Response:
+        status_code = 404
+        text = "not a calendar"
+
+        def raise_for_status(self):
+            raise requests.HTTPError("404 for url: https://cal.example.com/SECRET.ics", response=self)
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: Response())
+    url = "webcal://cal.example.com/SECRET.ics?key=SECRET"
+    assert plugin.download_calendar(url) is None
+    assert plugin.fetch_weather({"latitude": "12.3456", "longitude": "65.4321"}, NOW) is None
+    plugin.build_days([(url, "#ff0000")], ["BEGIN:VCALENDAR\r\nSECRET"], NOW, TZ, 16)
+    assert "cal.example.com" in caplog.text and "HTTP 404" in caplog.text
+    assert "SECRET" not in caplog.text and "12.3456" not in caplog.text
+
+
+def test_short_events_are_tall_enough_to_read(plugin):
+    text = ics(
+        "SUMMARY:Pill\r\nDTSTART:20261228T140000Z\r\nDTEND:20261228T140500Z",
+        "SUMMARY:Half\r\nDTSTART:20261228T150000Z\r\nDTEND:20261228T153000Z",
+        "SUMMARY:Next half\r\nDTSTART:20261228T153000Z\r\nDTEND:20261228T160000Z",
+        "SUMMARY:Too early\r\nDTSTART:20261228T105500Z\r\nDTEND:20261228T110000Z",
+    )
+    days = plugin.build_days([("url", "#b51a00")], [text], NOW, TZ, 16)
+    events = {e["title"]: e for e in days[0]["timed_events"]}
+    assert events["Half"]["width_pct"] == events["Next half"]["width_pct"] == 100
+
+    image, _ = calendar_renderer.render_page((1600, 1200), page(days), {})
+    column = (np.array(image)[:, 760] == (0xB5, 0x1A, 0x00)).all(axis=1)
+    rows = np.flatnonzero(column)
+    pill = rows[rows < 370]
+    assert pill.min() > 290  # 9am, so nothing from before 6am is shown
+    assert pill.max() - pill.min() >= 28

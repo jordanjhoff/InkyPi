@@ -64,6 +64,14 @@ def supports(settings):
     )
 
 
+def shortest_event(total_hours):
+    """Hours an event must cover to have room for a title.
+
+    Never more than half an hour, so back-to-back half-hour events don't collide.
+    """
+    return min(0.03 * total_hours, 0.5)
+
+
 # ── Text ─────────────────────────────────────────────────────────────────────
 
 def _load_font(path, size):
@@ -364,9 +372,23 @@ def _draw_weather(image, weather, left, right, y, vw, em, color):
     return y
 
 
-def draw_picture(image, source, box):
-    """Fit the picture to the box, aligned to its bottom left corner."""
+def draw_picture(image, source, box, max_crop=0):
+    """Fit the picture to the box, aligned to its bottom left corner.
+
+    Up to max_crop of its width or height is trimmed to fill the box better.
+    """
     left, top, right, bottom = box
+    if max_crop and bottom > top:
+        wanted = (right - left) / (bottom - top)
+        ratio = source.width / source.height
+        trim = min(max_crop, 1 - min(wanted / ratio, ratio / wanted))
+        if ratio > wanted:
+            edge = source.width * trim / 2
+            source = source.crop((round(edge), 0, round(source.width - edge), source.height))
+        else:
+            # faces tend to be in the upper part, so take more off the bottom
+            spare = source.height * trim
+            source = source.crop((0, round(spare / 3), source.width, round(source.height - spare * 2 / 3)))
     scale = min((right - left) / source.width, (bottom - top) / source.height)
     size = (round(source.width * scale), round(source.height * scale))
     if size[0] < 1 or size[1] < 1:
@@ -480,10 +502,11 @@ def _draw_timed(image, event, data, column, em):
     total = data["total_hours"]
     top = (event["start_frac"] - data["start_hour"]) / total
     end = (event["end_frac"] - data["start_hour"]) / total
-    if end <= 0 or top >= 1:
+    if event["real_end_frac"] <= data["start_hour"] or top >= 1:
         return
-    top = max(top, 0)
-    height = max(min(end, 1) - top, 0.015)
+    shortest = shortest_event(total) / total
+    top = min(max(top, 0), 1 - shortest)
+    height = max(min(end, 1) - top, shortest)
 
     x0 = col_x + event["left_pct"] / 100 * col_w + 2
     x1 = x0 + event["width_pct"] / 100 * col_w - 4
@@ -501,6 +524,12 @@ def _draw_timed(image, event, data, column, em):
 
     def content(tile, dx, dy):
         x, y = x0 + 1 + pad_x, y0 + 1 + pad_y
+        if y1 - y0 < title_style.line_height + 2 * (1 + pad_y):
+            # only room for one line, so center it and skip the time
+            title = title_style.ellipsize(event["title"], x1 - x0 - 2 * (1 + pad_x))
+            y = (y0 + y1 - title_style.line_height) / 2
+            title_style.draw(tile, x - dx, y - dy, title, text_color)
+            return
         for line in title_style.wrap(event["title"], x1 - x0 - 2 * (1 + pad_x)):
             if y - dy >= tile.height:
                 return
@@ -508,6 +537,8 @@ def _draw_timed(image, event, data, column, em):
             y += title_style.line_height
         if show_time:
             time_style = TextStyle(scale * em * 0.88, line_height=line_height)
-            time_style.draw(tile, x - dx, y + 2 - dy, event["start_label"], text_color)
+            # leave the time out rather than cut it in half
+            if y + 2 + time_style.line_height <= y1:
+                time_style.draw(tile, x - dx, y + 2 - dy, event["start_label"], text_color)
 
     _paste_box(image, (x0, y0, x1, y1), color, 4, content, border=True)

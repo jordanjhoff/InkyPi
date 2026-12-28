@@ -68,6 +68,17 @@ def site_name(url):
         return "unknown site"
 
 
+HOUR_MARKERS = ("yellow", "line", "outline")
+
+
+def apply_theme(settings):
+    """Dark mode takes priority over the colours picked under Style."""
+    if settings.get("darkMode") != "true":
+        return settings
+    dark = {"backgroundOption": "color", "backgroundColor": "#000000", "textColor": "#ffffff"}
+    return {**settings, **dark}
+
+
 class CustomCalendar(BasePlugin):
 
     def generate_settings_template(self):
@@ -76,6 +87,7 @@ class CustomCalendar(BasePlugin):
         return template_params
 
     def generate_image(self, settings, device_config):
+        settings = apply_theme(settings)
         dimensions = device_config.get_resolution()
         if device_config.get_config("orientation") == "vertical":
             dimensions = dimensions[::-1]
@@ -86,6 +98,12 @@ class CustomCalendar(BasePlugin):
 
         started = time.monotonic()
         urls_and_colors = self.get_calendars(settings)
+        bold_events = settings.get("boldEvents") != "false"  # on unless switched off
+        if bold_events:
+            ink = settings.get("textColor") or "#000000"
+            urls_and_colors = [
+                (url, calendar_renderer.solid_color(color, ink)) for url, color in urls_and_colors
+            ]
         # The downloads mostly wait on the network, so run them side by side.
         with ThreadPoolExecutor(max_workers=4) as pool:
             weather_job = pool.submit(self.fetch_weather, settings, now)
@@ -110,6 +128,10 @@ class CustomCalendar(BasePlugin):
         days = self.build_days(urls_and_colors, calendar_texts, now, tz, end_hour - start_hour)
         parsed = time.monotonic()
 
+        marker = settings.get("hourMarker")
+        if marker not in HOUR_MARKERS:
+            marker = HOUR_MARKERS[0]
+
         template_params = {
             "day_name": now.strftime("%A"),
             "full_date": now.strftime("%B %-d, %Y"),
@@ -119,6 +141,11 @@ class CustomCalendar(BasePlugin):
             "end_hour": end_hour,
             "total_hours": end_hour - start_hour,
             "now_hour": now.hour,
+            # Only the line moves within the hour. The others don't need the exact
+            # time, which would make the page count as changed every 15 minutes.
+            "now_time": now.hour + (now.minute // 15) / 4 if marker == "line" else now.hour,
+            "hour_marker": marker,
+            "bold_events": bold_events,
             "shortest_event": calendar_renderer.shortest_event(end_hour - start_hour),
             "today_iso": now.date().isoformat(),
             "plugin_settings": settings,
@@ -624,7 +651,12 @@ class CustomCalendar(BasePlugin):
     def _remove_background(self, img, tolerance=40):
         pixels = np.array(img)
         distance = np.abs(pixels[..., :3].astype(int) - pixels[0, 0, :3])
-        pixels[(distance <= tolerance).all(axis=2), 3] = 0
+        similar = (distance <= tolerance).all(axis=2)
+        # Clear only what's outside the room, reached from the left or right edge.
+        # Windows and other pale spots inside it must not become holes.
+        from_left = np.logical_and.accumulate(similar, axis=1)
+        from_right = np.logical_and.accumulate(similar[:, ::-1], axis=1)[:, ::-1]
+        pixels[from_left | from_right, 3] = 0
         return Image.fromarray(pixels)
 
     _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}

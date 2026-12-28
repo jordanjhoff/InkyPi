@@ -1,4 +1,4 @@
-/* Lines and text are black because pale colours vanish on a six-colour panel. */
+/* Lines are as strong as the text because pale colours vanish on a six-colour panel. */
 /* ── Base height fill ── */
 html, body { height: 100%; overflow: hidden; }
 .container  { height: 100%; overflow: hidden; }
@@ -21,7 +21,7 @@ html, body { height: 100%; overflow: hidden; }
   display: flex;
   flex-direction: column;
   padding: 8px 18px 8px 0;
-  border-right: 1.5px solid #000;
+  border-right: 1.5px solid var(--line);
   overflow: hidden;
   font-size: 1.6vw;
 }
@@ -104,7 +104,7 @@ html, body { height: 100%; overflow: hidden; }
 
 /* ── Column headers (row 1) ── */
 .cc-gutter-header {
-  border-bottom: 1.5px solid #000;
+  border-bottom: 1.5px solid var(--line);
 }
 
 .cc-col-header {
@@ -112,8 +112,8 @@ html, body { height: 100%; overflow: hidden; }
   padding: 4px 2px 6px;
   font-weight: 600;
   font-size: 1.0em;
-  border-left: 1px solid #000;
-  border-bottom: 1.5px solid #000;
+  border-left: 1px solid var(--line);
+  border-bottom: 1.5px solid var(--line);
 }
 
 .cc-today-header {
@@ -129,12 +129,12 @@ html, body { height: 100%; overflow: hidden; }
   align-items: center;
   justify-content: flex-end;
   padding-right: 4px;
-  border-bottom: 1px solid #000;
+  border-bottom: 1px solid var(--line);
 }
 
 .cc-allday-cell {
-  border-left: 1px solid #000;
-  border-bottom: 1px solid #000;
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   padding: 2px 3px;
   min-height: 20px;
   overflow: hidden;
@@ -172,7 +172,7 @@ html, body { height: 100%; overflow: hidden; }
 /* ── Day columns ── */
 .cc-day-col {
   position: relative;
-  border-left: 1px solid #000;
+  border-left: 1px solid var(--line);
   overflow: visible;
   display: flex;
   flex-direction: column;
@@ -183,7 +183,7 @@ html, body { height: 100%; overflow: hidden; }
 .cc-hour-row {
   flex: 1;
   min-height: 0;
-  border-bottom: 1px solid #000;
+  border-bottom: 1px solid var(--line);
   pointer-events: none;
 }
 
@@ -191,7 +191,7 @@ html, body { height: 100%; overflow: hidden; }
 /* left/width come from inline styles so overlapping events share the column */
 .cc-timed-event {
   position: absolute;
-  border: 1px solid rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 3px 6px;
   font-size: 0.95em;
@@ -227,6 +227,10 @@ html, body { height: 100%; overflow: hidden; }
   overflow-wrap: break-word;
 }
 
+.cc-bold .cc-event-time {
+  font-weight: 700;
+}
+
 .cc-event-time {
   font-size: 0.88em;
   white-space: nowrap;
@@ -235,7 +239,7 @@ html, body { height: 100%; overflow: hidden; }
 
 /* ── Divider ── */
 .cc-divider {
-  border-top: 1px solid #000;
+  border-top: 1px solid var(--line);
   margin: 6px 0;
 }
 
@@ -281,8 +285,34 @@ html, body { height: 100%; overflow: hidden; }
 
 /* ── Current hour ── */
 /* the panel's own red and yellow, so they print solid instead of dithered */
-.cc-now-row {
+.cc-now-yellow {
   background: rgb(231, 222, 35);
+}
+
+.cc-now-outline {
+  --red: rgb(205, 36, 37);
+  box-shadow: inset 0 4px var(--red), inset 0 -4px var(--red);
+}
+.cc-now-outline.cc-first { box-shadow: inset 0 4px var(--red), inset 0 -4px var(--red), inset 4px 0 var(--red); }
+.cc-now-outline.cc-last { box-shadow: inset 0 4px var(--red), inset 0 -4px var(--red), inset -4px 0 var(--red); }
+
+.cc-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: rgb(205, 36, 37);
+  z-index: 500;  /* above stacked events, which take z-index from paint order */
+}
+
+.cc-dot {
+  position: absolute;
+  left: -5px;
+  top: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgb(205, 36, 37);
 }
 
 .cc-now-label {

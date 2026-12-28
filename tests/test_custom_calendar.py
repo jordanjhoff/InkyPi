@@ -11,7 +11,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from plugins.custom_calendar import calendar_renderer
-from plugins.custom_calendar.custom_calendar import CustomCalendar
+from plugins.custom_calendar.custom_calendar import CustomCalendar, apply_theme
 
 TZ = pytz.timezone("America/New_York")
 NOW = TZ.localize(datetime(2026, 12, 28, 17, 0))
@@ -35,7 +35,8 @@ def titles(plugin, text):
 def page(days, **weather):
     return {
         "day_name": "Monday", "full_date": "December 28, 2026", "weather": weather or None,
-        "days": days, "start_hour": 6, "end_hour": 22, "total_hours": 16, "now_hour": 17,
+        "days": days, "start_hour": 6, "end_hour": 22, "total_hours": 16, "now_hour": 17, "now_time": 17,
+        "hour_marker": "yellow", "bold_events": True,
     }
 
 
@@ -274,3 +275,79 @@ def test_short_events_are_tall_enough_to_read(plugin):
     pill = rows[rows < 370]
     assert pill.min() > 290  # 9am, so nothing from before 6am is shown
     assert pill.max() - pill.min() >= 28
+
+
+class Device:
+    def get_resolution(self):
+        return (1600, 1200)
+
+    def get_config(self, key, default=None):
+        return {"orientation": "horizontal", "timezone": "America/New_York"}.get(key, default)
+
+
+@pytest.mark.parametrize("chosen,used", [
+    ("yellow", "yellow"), ("line", "line"), ("outline", "outline"), (None, "yellow"), ("nonsense", "yellow"),
+])
+@pytest.mark.parametrize("dark", [None, "true"])
+def test_every_marker_works_in_both_themes(plugin, monkeypatch, chosen, used, dark):
+    seen = {}
+    original = plugin.draw
+
+    def spy(dimensions, data, settings):
+        data.update(now_hour=17, now_time=17.5 if data["hour_marker"] == "line" else 17)
+        seen.update(data)
+        return original(dimensions, data, settings)
+
+    monkeypatch.setattr(plugin, "draw", spy)
+    settings = {"catMode": "none", "hourMarker": chosen, "darkMode": dark, "textColor": "#000000"}
+    pixels = np.array(plugin.generate_image(settings, Device()))
+    assert seen["hour_marker"] == used
+
+    paper, ink = ((0, 0, 0), (255, 255, 255)) if dark else ((255, 255, 255), (0, 0, 0))
+    assert tuple(pixels[2, 2]) == paper
+    assert (pixels[99:1170, 905] == ink).all(axis=1).mean() > 0.85  # a day line
+
+    red = (pixels[120:1170, 745:1565] == calendar_renderer.NOW_RED).all(axis=2)
+    yellow = (pixels[120:1170, 745:1565] == calendar_renderer.NOW_YELLOW).all(axis=2)
+    assert yellow.any() == (used == "yellow")
+    assert red.any() == (used != "yellow")
+    if used == "line":
+        assert red.any(axis=0)[:150].all() and not red.any(axis=0)[200:].any()  # today only
+    if used == "outline":
+        assert red.any(axis=0).all()
+
+
+def test_light_mode_keeps_custom_colors():
+    settings = {"backgroundColor": "#fff7e0", "textColor": "#003366"}
+    assert apply_theme(settings) == settings
+    assert apply_theme({**settings, "darkMode": "true"})["textColor"] == "#ffffff"
+
+
+def test_room_has_no_holes(plugin):
+    room = np.array(plugin.get_cat_image({"catMode": "room"}))[..., 3]
+    for row in room[::25]:
+        solid = np.flatnonzero(row > 250)
+        if len(solid):
+            assert (row[solid[0]:solid[-1]] > 200).all()
+
+
+@pytest.mark.parametrize("color,solid", [
+    ("#2563eb", "#1e1dae"), ("#93c5fd", "#1e1dae"), ("#7c3aed", "#1e1dae"),
+    ("#b51a00", "#cd2425"), ("#ec4899", "#cd2425"), ("#f97316", "#cd2425"),
+    ("#16a34a", "#1dad23"), ("#fde047", "#e7de23"), ("#888888", "#ffffff"), ("#000000", "#ffffff"),
+])
+def test_event_colors_become_solid_panel_colors(color, solid):
+    assert calendar_renderer.solid_color(color, ink="#ffffff") == solid
+
+
+@pytest.mark.parametrize("value,bold", [(None, True), ("true", True), ("false", False)])
+def test_bold_events_can_be_switched_off(plugin, monkeypatch, value, bold):
+    seen = {}
+    monkeypatch.setattr(plugin, "download_calendar", lambda url: ics(
+        "SUMMARY:Daily\r\nDTSTART:20200101T170000Z\r\nDTEND:20200101T190000Z\r\nRRULE:FREQ=DAILY"
+    ))
+    monkeypatch.setattr(plugin, "draw", lambda dimensions, data, settings: seen.update(data))
+    settings = {"calendarURLs[]": ["https://example.com/bold.ics"], "calendarColors[]": ["#2563eb"], "boldEvents": value}
+    plugin.generate_image({k: v for k, v in settings.items() if v is not None}, Device())
+    assert seen["bold_events"] is bold
+    assert seen["days"][1]["timed_events"][0]["color"] == ("#1e1dae" if bold else "#2563eb")

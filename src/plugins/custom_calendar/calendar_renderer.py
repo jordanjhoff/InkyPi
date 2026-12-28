@@ -6,6 +6,7 @@ without a browser. The numbers here mirror that stylesheet, so change both
 together: the HTML version is still used as a fallback, and for the style
 options listed in `supports()`.
 """
+import colorsys
 import logging
 import os
 import re
@@ -17,10 +18,10 @@ from utils.app_utils import get_font
 logger = logging.getLogger(__name__)
 
 # The e-ink panel has six colours. Thin gray lines and pale tints vanish when the
-# driver converts to them, so lines and text are black, and highlights use the
-# panel's own colours, which print solid instead of dithered.
-GRID = (0, 0, 0)
+# driver converts to them, so lines are as strong as the text, and highlights use
+# the panel's own colours, which print solid instead of dithered.
 NOW_RED = (205, 36, 37)
+PANEL_GREEN = (29, 173, 35)
 NOW_YELLOW = (231, 222, 35)
 TODAY_BLUE = (30, 29, 174)
 WHITE = (255, 255, 255)
@@ -62,6 +63,27 @@ def supports(settings):
         settings.get("selectedFrame") in (None, "", "None")
         and settings.get("backgroundOption") != "image"
     )
+
+
+def solid_color(color, ink):
+    """Match a calendar's colour to the nearest one the panel prints solid.
+
+    Goes by hue, so a pale blue still becomes blue. Grays become the ink colour.
+    """
+    red, green, blue = ImageColor.getrgb(color)[:3]
+    hue, saturation, value = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
+    degrees = hue * 360
+    if saturation < 0.2 or value < 0.2:
+        return ink
+    if degrees < 35 or degrees >= 300:
+        match = NOW_RED
+    elif degrees < 75:
+        match = NOW_YELLOW
+    elif degrees < 170:
+        match = PANEL_GREEN
+    else:
+        match = TODAY_BLUE
+    return "#%02x%02x%02x" % match
 
 
 def shortest_event(total_hours):
@@ -245,7 +267,7 @@ def _rounded_mask(size, radius):
     return mask.resize(size, Image.BOX)
 
 
-def _paste_box(image, box, color, radius, draw_content, border=False):
+def _paste_box(image, box, color, radius, draw_content, border=None):
     """Draw a rounded box whose content is clipped to it.
 
     draw_content(tile, dx, dy) gets the offsets to subtract from page coordinates.
@@ -259,7 +281,7 @@ def _paste_box(image, box, color, radius, draw_content, border=False):
         inner = Image.new("L", size, 0)
         if size[0] > 2 and size[1] > 2:
             inner.paste(_rounded_mask((size[0] - 2, size[1] - 2), radius - 1), (1, 1))
-        edge = Image.new("RGB", size, tuple(round(c * 0.65) for c in color))
+        edge = Image.new("RGB", size, border)
         tile = Image.composite(tile, edge, inner)
     image.paste(tile, (x0, y0), mask)
 
@@ -305,7 +327,7 @@ def render_page(dimensions, data, settings, has_picture=False):
 
 def _draw_left(image, data, has_picture, box, vw, color):
     left, top, split, bottom = box
-    _fill(image, split - 1, top, split, bottom, GRID)
+    _fill(image, split - 1, top, split, bottom, color)
 
     em = 1.6 * vw
     right = split - 1 - 18
@@ -325,7 +347,7 @@ def _draw_left(image, data, has_picture, box, vw, color):
     if not has_picture:
         return None
     y += 6
-    _fill(image, left, y, right, y + 1, GRID)
+    _fill(image, left, y, right, y + 1, color)
     return left, y + 1 + 6 + 6, right, bottom - 8
 
 
@@ -425,24 +447,24 @@ def _draw_grid(image, data, box, vw, color):
     grid_top = header_bottom + all_day_h
 
     # Row 1: headers
-    _fill(image, left, header_bottom - 1, left + GUTTER_W, header_bottom, GRID)
+    _fill(image, left, header_bottom - 1, left + GUTTER_W, header_bottom, color)
     for x, day in zip(columns, days):
         if day["is_today"]:
             _fill(image, x, top, x + col_w, header_bottom, TODAY_BLUE)
-        _fill(image, x, header_bottom - 1, x + col_w, header_bottom, GRID)
-        _fill(image, x, top, x + 1, header_bottom, GRID)
+        _fill(image, x, header_bottom - 1, x + col_w, header_bottom, color)
+        _fill(image, x, top, x + 1, header_bottom, color)
         text_x = x + 1 + (col_w - 1 - header.width(day["header"])) / 2
         header.draw(image, text_x, top + 4, day["header"], WHITE if day["is_today"] else color)
 
     # Row 2: all-day events
-    _fill(image, left, grid_top - 1, left + GUTTER_W, grid_top, GRID)
+    _fill(image, left, grid_top - 1, left + GUTTER_W, grid_top, color)
     label_x = left + GUTTER_W - 4 - small.width("all-day")
     small.draw(
         image, label_x, header_bottom + (all_day_h - 1 - small.line_height) / 2, "all-day", color
     )
     for x, day in zip(columns, days):
-        _fill(image, x, grid_top - 1, x + col_w, grid_top, GRID)
-        _fill(image, x, header_bottom, x + 1, grid_top, GRID)
+        _fill(image, x, grid_top - 1, x + col_w, grid_top, color)
+        _fill(image, x, header_bottom, x + 1, grid_top, color)
         y = header_bottom + 2
         for event in day["all_day_events"]:
             _draw_all_day(image, event, (x + 4, y, x + col_w - 3, y + chip_h), chip)
@@ -450,30 +472,44 @@ def _draw_grid(image, data, box, vw, color):
 
     # Row 3: hours
     total = data["total_hours"]
+    marker = data["hour_marker"]
     row_h = (bottom - grid_top) / total
     hour_style = TextStyle(0.85 * em, line_height=1.0)
     for i in range(total):
         hour = data["start_hour"] + i
         y = grid_top + i * row_h
-        if hour == data["now_hour"]:
+        if hour == data["now_hour"] and marker != "line":
             _draw_now_label(image, left, y, _hour_label(hour), 0.85 * em)
         else:
             hour_style.draw(image, left, y + 1, _hour_label(hour), color)
 
+    now_visible = 0 <= data["now_hour"] - data["start_hour"] < total
+    now_top = grid_top + (data["now_hour"] - data["start_hour"]) * row_h
     for x, day in zip(columns, days):
-        row = data["now_hour"] - data["start_hour"]
-        if 0 <= row < total:
-            y = grid_top + row * row_h
-            _fill(image, x + 1, y, x + col_w, y + row_h, NOW_YELLOW)
+        if marker == "yellow" and now_visible:
+            _fill(image, x + 1, now_top, x + col_w, now_top + row_h, NOW_YELLOW)
         for i in range(1, total + 1):
             line = round(grid_top + i * row_h)
-            _fill(image, x + 1, line - 1, x + col_w, line, GRID)
-        _fill(image, x, grid_top, x + 1, bottom, GRID)
+            _fill(image, x + 1, line - 1, x + col_w, line, color)
+        _fill(image, x, grid_top, x + 1, bottom, color)
+
+    if marker == "outline" and now_visible:
+        # under the events, so it never cuts through their text
+        box = (round(columns[0]), round(now_top) - 1, round(right) - 1, round(now_top + row_h) - 1)
+        ImageDraw.Draw(image).rectangle(box, outline=NOW_RED, width=4)
 
     column_h = bottom - grid_top
     for x, day in zip(columns, days):
         for event in day["timed_events"]:
-            _draw_timed(image, event, data, (x + 1, grid_top, col_w - 1, column_h), em)
+            _draw_timed(image, event, data, (x + 1, grid_top, col_w - 1, column_h), em, color)
+
+    if marker == "line" and now_visible:
+        y = round(grid_top + (data["now_time"] - data["start_hour"]) * row_h)
+        for x, day in zip(columns, days):
+            if day["is_today"]:
+                _fill(image, x + 1, y, x + col_w, y + 2, NOW_RED)
+                dot = (round(x) - 4, y - 4)
+                image.paste(Image.new("RGB", (10, 10), NOW_RED), dot, _rounded_mask((10, 10), 5))
 
 
 def _draw_now_label(image, left, y, label, size):
@@ -497,7 +533,7 @@ def _draw_all_day(image, event, box, style):
     _paste_box(image, box, color, 3, content)
 
 
-def _draw_timed(image, event, data, column, em):
+def _draw_timed(image, event, data, column, em, outline):
     col_x, col_y, col_w, col_h = column
     total = data["total_hours"]
     top = (event["start_frac"] - data["start_hour"]) / total
@@ -536,9 +572,9 @@ def _draw_timed(image, event, data, column, em):
             title_style.draw(tile, x - dx, y - dy, line, text_color)
             y += title_style.line_height
         if show_time:
-            time_style = TextStyle(scale * em * 0.88, line_height=line_height)
+            time_style = TextStyle(scale * em * 0.88, bold=data["bold_events"], line_height=line_height)
             # leave the time out rather than cut it in half
             if y + 2 + time_style.line_height <= y1:
                 time_style.draw(tile, x - dx, y + 2 - dy, event["start_label"], text_color)
 
-    _paste_box(image, (x0, y0, x1, y1), color, 4, content, border=True)
+    _paste_box(image, (x0, y0, x1, y1), color, 4, content, border=outline)

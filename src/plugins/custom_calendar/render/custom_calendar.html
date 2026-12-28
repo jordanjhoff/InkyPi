@@ -1,6 +1,6 @@
 {% extends "plugin.html" %}
 {% block content %}
-<div class="cc-root">
+<div class="cc-root{% if bold_events %} cc-bold{% endif %}" style="--line: {{ plugin_settings.textColor or '#000' }}">
 
   <!-- ── LEFT PANEL ── -->
   <div class="cc-left">
@@ -61,7 +61,7 @@
       <!-- Row 3: time grid -->
       <div class="cc-gutter cc-hours-gutter">
         {% for h in range(start_hour, end_hour) %}
-        <div class="cc-hour-label{% if h == now_hour %} cc-now-label{% endif %}">
+        <div class="cc-hour-label{% if h == now_hour and hour_marker != "line" %} cc-now-label{% endif %}">
           {%- if h == 0 -%}12am
           {%- elif h < 12 -%}{{ h }}am
           {%- elif h == 12 -%}12pm
@@ -75,9 +75,15 @@
       <div class="cc-day-col"
            data-date="{{ day.date_iso }}">
 
+        {%- set first_day = loop.first -%}
+        {%- set last_day = loop.last %}
+        {% if hour_marker == "line" and day.is_today and start_hour <= now_hour < start_hour + total_hours %}
+        <div class="cc-line" style="top:{{ ((now_time - start_hour) / total_hours * 100) | round(2) }}%"><div class="cc-dot"></div></div>
+        {% endif %}
+
         <!-- hour rows: flex children that produce border-bottom grid lines -->
         {% for i in range(total_hours) %}
-        <div class="cc-hour-row{% if start_hour + i == now_hour %} cc-now-row{% endif %}"></div>
+        <div class="cc-hour-row{% if start_hour + i == now_hour %} cc-now-{{ hour_marker }}{% if first_day %} cc-first{% endif %}{% if last_day %} cc-last{% endif %}{% endif %}"></div>
         {% endfor %}
 
         <!-- timed events -->

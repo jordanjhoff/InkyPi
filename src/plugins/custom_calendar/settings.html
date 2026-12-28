@@ -22,6 +22,36 @@
 </div>
 
 <div class="form-group">
+  <label for="hourMarker" class="form-label">Current Hour</label>
+  <select name="hourMarker" id="hourMarker" class="form-input">
+    <option value="yellow">Yellow bar</option>
+    <option value="line">Red line</option>
+    <option value="outline">Red outline</option>
+  </select>
+</div>
+
+<div class="form-group">
+  <label for="darkMode" class="form-label">Dark Mode</label>
+  <div class="toggle-container">
+    <input type="checkbox" name="darkMode" id="darkMode" class="toggle-checkbox" value="true">
+    <label for="darkMode" class="toggle-label"></label>
+  </div>
+  <span>Replaces the background and text colors under Style</span>
+</div>
+
+<div class="form-group">
+  <label for="boldEventsToggle" class="form-label">Bold Events</label>
+  <div class="toggle-container">
+    <!-- the hidden field is what gets saved, so that "off" is saved too -->
+    <input type="hidden" name="boldEvents" id="boldEvents" value="true">
+    <input type="checkbox" id="boldEventsToggle" class="toggle-checkbox" checked
+           onchange="document.getElementById('boldEvents').value = this.checked;">
+    <label for="boldEventsToggle" class="toggle-label"></label>
+  </div>
+  <span>Bold times, and the closest solid color the screen can print</span>
+</div>
+
+<div class="form-group">
   <label class="form-label">Bottom Panel</label>
   <div class="form-group">
     <span>Display </span>
@@ -148,6 +178,10 @@
       document.getElementById('catMode').value   = pluginSettings.catMode   || 'none';
       document.getElementById('catColor').value  = pluginSettings.catColor  || 'white';
       document.getElementById('albumPath').value = pluginSettings.albumPath || '';
+      document.getElementById('hourMarker').value = pluginSettings.hourMarker || 'yellow';
+      document.getElementById('boldEvents').value = pluginSettings.boldEvents || 'true';
+      document.getElementById('boldEventsToggle').checked = pluginSettings.boldEvents !== 'false';
+      document.getElementById('darkMode').checked = pluginSettings.darkMode === 'true';
       document.getElementById('timeMode').value = pluginSettings.timeMode || 'fixed';
       document.getElementById('startHour').value    = pluginSettings.startHour    ?? '6';
       document.getElementById('endHour').value      = pluginSettings.endHour      ?? '22';

@@ -321,7 +321,7 @@ def render_page(dimensions, data, settings, has_picture=False):
 
     split = left + 0.42 * (right - left)
     picture_box = _draw_left(image, data, has_picture, (left, top, split, bottom), vw, text_color)
-    _draw_grid(image, data, (split + 10, top, right, bottom), vw, text_color)
+    _draw_grid(image, data, (split + 10, top, right, bottom), vw, text_color, background)
     return image, picture_box
 
 
@@ -429,7 +429,7 @@ def _hour_label(hour):
     return "12pm" if hour == 12 else f"{hour - 12}pm"
 
 
-def _draw_grid(image, data, box, vw, color):
+def _draw_grid(image, data, box, vw, color, background):
     left, top, right, bottom = box
     em = 1.35 * vw
     days = data["days"]
@@ -478,7 +478,7 @@ def _draw_grid(image, data, box, vw, color):
     for i in range(total):
         hour = data["start_hour"] + i
         y = grid_top + i * row_h
-        if hour == data["now_hour"] and marker != "line":
+        if hour == data["now_hour"]:
             _draw_now_label(image, left, y, _hour_label(hour), 0.85 * em)
         else:
             hour_style.draw(image, left, y + 1, _hour_label(hour), color)
@@ -507,9 +507,13 @@ def _draw_grid(image, data, box, vw, color):
         y = round(grid_top + (data["now_time"] - data["start_hour"]) * row_h)
         for x, day in zip(columns, days):
             if day["is_today"]:
-                _fill(image, x + 1, y, x + col_w, y + 2, NOW_RED)
-                dot = (round(x) - 4, y - 4)
-                image.paste(Image.new("RGB", (10, 10), NOW_RED), dot, _rounded_mask((10, 10), 5))
+                # edged in the background colour, or it would vanish on a red event
+                for edge, paint in ((2, background), (0, NOW_RED)):
+                    _fill(image, x + 1, y - 1 - edge, x + col_w, y + 2 + edge, paint)
+                    size = 11 + 2 * edge
+                    corner = (round(x) - size // 2, y - size // 2)
+                    dot = Image.new("RGB", (size, size), paint)
+                    image.paste(dot, corner, _rounded_mask((size, size), size / 2))
 
 
 def _draw_now_label(image, left, y, label, size):

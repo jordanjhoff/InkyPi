@@ -351,3 +351,36 @@ def test_bold_events_can_be_switched_off(plugin, monkeypatch, value, bold):
     plugin.generate_image({k: v for k, v in settings.items() if v is not None}, Device())
     assert seen["bold_events"] is bold
     assert seen["days"][1]["timed_events"][0]["color"] == ("#1e1dae" if bold else "#2563eb")
+
+
+@pytest.mark.parametrize("minute,line_at", [(0, 17), (29, 17), (30, 17.5), (59, 17.5)])
+def test_line_moves_every_half_hour(plugin, monkeypatch, minute, line_at):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return tz.localize(datetime(2026, 12, 28, 17, minute))
+
+    seen = {}
+    monkeypatch.setattr("plugins.custom_calendar.custom_calendar.datetime", Clock)
+    monkeypatch.setattr(plugin, "draw", lambda dimensions, data, settings: seen.update(data))
+    plugin.generate_image({"hourMarker": "line"}, Device())
+    assert seen["now_time"] == line_at
+
+
+@pytest.mark.parametrize("marker", ["yellow", "line", "outline"])
+def test_every_marker_highlights_the_hour_label(plugin, marker):
+    data = {**page(plugin.build_days([], [], NOW, TZ, 16)), "hour_marker": marker}
+    image, _ = calendar_renderer.render_page((1600, 1200), data, {})
+    gutter = np.array(image)[830:880, 684:726]
+    assert (gutter == calendar_renderer.NOW_RED).all(axis=2).sum() > 300
+
+
+def test_line_stays_visible_on_a_red_event(plugin):
+    text = ics("SUMMARY:Dinner\r\nDTSTART:20261228T213000Z\r\nDTEND:20261228T233000Z")
+    days = plugin.build_days([("url", "#cd2425")], [text], NOW, TZ, 16)
+    data = {**page(days), "hour_marker": "line", "now_time": 17.5}
+    image, _ = calendar_renderer.render_page((1600, 1200), data, {})
+    column = np.array(image)[:, 890]
+    white = np.flatnonzero((column == 255).all(axis=1))
+    line = [y for y in white if 860 < y < 890]
+    assert len(line) == 4 and line[2] - line[1] == 4  # two edges around a 3 pixel line

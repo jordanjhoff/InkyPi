@@ -300,19 +300,22 @@ html, body { height: 100%; overflow: hidden; }
   position: absolute;
   left: 0;
   right: 0;
-  height: 2px;
+  height: 3px;
+  margin-top: -1px;
   background: rgb(205, 36, 37);
+  box-shadow: 0 0 0 2px var(--paper);  /* or it would vanish on a red event */
   z-index: 500;  /* above stacked events, which take z-index from paint order */
 }
 
 .cc-dot {
   position: absolute;
-  left: -5px;
+  left: -6px;
   top: -4px;
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: rgb(205, 36, 37);
+  box-shadow: 0 0 0 2px var(--paper);
 }
 
 .cc-now-label {

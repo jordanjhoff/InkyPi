@@ -142,8 +142,8 @@ class CustomCalendar(BasePlugin):
             "total_hours": end_hour - start_hour,
             "now_hour": now.hour,
             # Only the line moves within the hour. The others don't need the exact
-            # time, which would make the page count as changed every 15 minutes.
-            "now_time": now.hour + (now.minute // 15) / 4 if marker == "line" else now.hour,
+            # time, which would make the page count as changed every half hour.
+            "now_time": now.hour + (now.minute // 30) / 2 if marker == "line" else now.hour,
             "hour_marker": marker,
             "bold_events": bold_events,
             "shortest_event": calendar_renderer.shortest_event(end_hour - start_hour),

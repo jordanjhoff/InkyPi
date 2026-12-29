@@ -21,7 +21,7 @@ import recurring_ical_events
 from PIL import Image, ImageColor, ImageOps
 
 from plugins.base_plugin.base_plugin import BasePlugin
-from plugins.custom_calendar import calendar_renderer
+from plugins.custom_calendar import calendar_renderer, departures
 from utils.app_utils import resolve_path
 
 _events_cache = {}  # {url: (fingerprint, events)}
@@ -133,7 +133,9 @@ class CustomCalendar(BasePlugin):
         started = time.monotonic()
         urls = [url for url, _ in self.get_calendars(settings)]
         # The downloads mostly wait on the network, so run them side by side.
+        show_trains = departures.is_chosen(settings)
         with ThreadPoolExecutor(max_workers=4) as pool:
+            trains_job = pool.submit(departures.fetch, settings, now) if show_trains else None
             weather_job = pool.submit(self.fetch_weather, settings, now)
             calendar_jobs = [pool.submit(self.download_calendar, url) for url in urls]
             weather = weather_job.result()
@@ -141,6 +143,8 @@ class CustomCalendar(BasePlugin):
         downloaded = time.monotonic()
 
         template_params = self._page_data(settings, now, tz, weather, calendar_texts)
+        if trains_job:
+            template_params["trains"] = departures.steady(settings, trains_job.result(), now)
         template_params["weather"] = self.steady_weather(template_params)
         parsed = time.monotonic()
 
@@ -176,7 +180,10 @@ class CustomCalendar(BasePlugin):
         place = settings.get("latitude"), settings.get("longitude")
         hour = now.strftime("%Y-%m-%d %H")
         urls = [url for url, _ in self.get_calendars(settings)]
+        show_trains = departures.is_chosen(settings)
+        trains_key = "trains", now.strftime("%H:%M"), *(settings.get(key) for key in departures.SETTINGS)
         with ThreadPoolExecutor(max_workers=4) as pool:
+            trains_job = pool.submit(remember, trains_key, departures.fetch, settings, now) if show_trains else None
             weather_job = pool.submit(remember, ("weather", place, hour), self.fetch_weather, settings, now)
             jobs = [
                 pool.submit(remember, ("calendar", url, hour), self._download_nearby, url, now, tz)
@@ -186,8 +193,10 @@ class CustomCalendar(BasePlugin):
             calendar_texts = [job.result() for job in jobs]
 
         data = self._page_data(settings, now, tz, weather, calendar_texts)
+        if trains_job:
+            data["trains"] = trains_job.result() or departures.unavailable(settings)
         choice = tuple(settings.get(key) for key in ("catMode", "catColor", "albumPath"))
-        has_picture = settings.get("catMode", "sprite") != "none"
+        has_picture = settings.get("catMode", "sprite") not in ("none", "trains")
         picture = remember(("picture", choice), self.get_cat_image, settings, True) if has_picture else None
         return self._draw_directly(dimensions, data, settings, has_picture, lambda image: picture)
 
@@ -257,14 +266,21 @@ class CustomCalendar(BasePlugin):
                 logger.exception("Direct drawing failed, falling back to Chromium")
 
         page = json.dumps(template_params, sort_keys=True, default=str).encode()
-        template_params["cat_sprite"] = self._to_data_uri(self.get_picture(settings, page))
+        if not template_params.get("trains"):
+            template_params["cat_sprite"] = self._to_data_uri(self.get_picture(settings, page))
         image = self.render_image(dimensions, "custom_calendar.html", "custom_calendar.css", template_params)
         if not image:
             raise RuntimeError("Failed to render custom calendar.")
         return image
 
     def _draw_directly(self, dimensions, data, settings, has_picture, choose_picture):
+        trains = data.get("trains")
         with _draw_lock:
+            if trains:
+                # the picture isn't chosen, so the album waits for its return
+                image, box = calendar_renderer.render_page(dimensions, data, settings, True)
+                calendar_renderer.draw_departures(image, trains, box, settings)
+                return image
             image, box = calendar_renderer.render_page(dimensions, data, settings, has_picture)
             picture = choose_picture(image) if has_picture else None
             if picture:

@@ -701,6 +701,81 @@ def draw_picture(image, source, box, max_crop=0):
     image.paste(picture, (round(left), round(bottom) - size[1]), mask)
 
 
+def draw_departures(image, trains, box, settings):
+    """Upcoming departures and when to leave for them, in place of the picture."""
+    left, top, right, bottom = box
+    vw = image.width / 100
+    em = 1.6 * vw
+    color = ImageColor.getrgb(settings.get("textColor") or "#000000")[:3]
+    ink = "#%02x%02x%02x" % color
+    pad = 1 * vw
+
+    def banner(y, texts, style, fill, text_color):
+        height = len(texts) * style.line_height + 0.8 * vw
+
+        def content(tile, dx, dy):
+            for i, text in enumerate(texts):
+                style.draw(tile, left + pad - dx, y + 0.4 * vw + i * style.line_height - dy, text, text_color)
+
+        _paste_box(image, (left, y, right, y + height), fill, 8, content)
+        return y + height + 0.6 * vw
+
+    if trains.get("picture"):
+        with Image.open(trains["picture"]) as source:
+            size = (round(right - left), round(source.height * (right - left) / source.width))
+            train = source.convert("RGBA").resize(size, Image.LANCZOS)
+        image.paste(train, (round(left), round(top)), train)
+        top += size[1] + 0.6 * vw
+
+    room = right - left - 2 * pad
+    fill = ImageColor.getrgb(solid_color(trains["color"], ink))[:3]
+    style = TextStyle(1.3 * em, bold=True, line_height=1.25)
+    name = "  ·  ".join(part for part in (trains["route"], trains["stop"]) if part)
+    y = banner(top, [style.ellipsize(name, room)], style, fill, (0, 0, 0) if not is_dark(fill) else WHITE)
+
+    if trains["alert"]:
+        style = TextStyle(0.95 * em, bold=True, line_height=1.25)
+        lines = style.wrap(trains["alert"], room)
+        if len(lines) > 2:
+            lines = [lines[0], style.ellipsize(" ".join(lines[1:]), room)]
+        # yellow, as the banner above is often red
+        y = banner(y, lines, style, NOW_YELLOW, (0, 0, 0))
+
+    small = TextStyle(0.85 * em)
+    footer = bottom
+    if trains["as_of"]:
+        footer -= small.line_height
+        small.draw(image, left, footer, f"As of {trains['as_of']}", color)
+    if trains["note"]:
+        TextStyle(1.3 * em, bold=True).draw(image, left, y + 1 * vw, trains["note"], color)
+
+    for i, row in enumerate(trains["rows"]):
+        # the first one matters most
+        leave = TextStyle((3.4 if i == 0 else 1.7) * em, bold=True, line_height=1.1)
+        label = TextStyle(1.0 * em)
+        detail = TextStyle((1.5 if i == 0 else 1.2) * em, bold=i == 0)
+        height = leave.line_height + 0.6 * vw
+        if y + height > footer:
+            break
+        if i:
+            _fill(image, left, y, right, y + 1, color)
+        text_y = y + 0.3 * vw
+        x = label.draw(image, left, text_y + leave.baseline - label.baseline, "Leave by ", color)
+        x = leave.draw(image, x, text_y, row["leave"], color) + 1.5 * vw
+        parts = [row["depart"] + ("" if row["live"] else " (planned)"), f"to {row['to']}" if row["to"] else ""]
+        baseline = text_y + leave.baseline
+        if i == 0:
+            # the big one has room for two lines
+            below = TextStyle(1.15 * em)
+            text = below.ellipsize(parts[1], right - x)
+            below.draw(image, right - below.width(text), baseline - below.baseline, text, color)
+            baseline -= 1.35 * em if text else 0
+            parts = parts[:1]
+        text = detail.ellipsize(" ".join(filter(None, parts)), right - x)
+        detail.draw(image, right - detail.width(text), baseline - detail.baseline, text, color)
+        y += height
+
+
 def _hour_label(hour):
     if hour % 24 == 0:
         return "12am"

@@ -11,7 +11,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from plugins.custom_calendar import calendar_renderer, custom_calendar
+from plugins.custom_calendar import calendar_renderer, custom_calendar, departures
 from plugins.custom_calendar.custom_calendar import CustomCalendar, apply_theme
 
 TZ = pytz.timezone("America/New_York")
@@ -691,3 +691,123 @@ def test_titles_are_never_cut_in_half(plugin, monkeypatch, title, expected):
     calendar_renderer.render_page((1600, 1200), data, {})
     titles = [d for d in drawn if d[0] != "5pm"]
     assert [text for text, _ in titles] == expected and all(fits for _, fits in titles)
+
+
+TRAINS = {
+    "catMode": "trains", "trainRoute": "Red", "trainStop": "place-pktrm", "trainDirection": "0", "trainWalk": "7",
+    "trainRouteName": "Red Line", "trainStopName": "Park Street", "trainColor": "DA291C",
+}
+MORNING = TZ.localize(datetime(2026, 12, 28, 8, 0, 30))
+
+
+def serve_mbta(monkeypatch, live=(), planned=(), alerts=(), down=False):
+    """Each departure is (time, trip) or (time, trip, extra attributes)."""
+    def reply(items):
+        return {
+            "data": [{"attributes": {"departure_time": time and f"2026-12-28T{time}:00-05:00", **(extra[0] if extra else {})},
+                      "relationships": {"trip": {"data": {"id": trip}}}} for time, trip, *extra in items],
+            "included": [{"type": "trip", "id": trip, "attributes": {"headsign": "Ashmont"}} for _, trip, *_ in items],
+        }
+
+    replies = {
+        "predictions": reply(live), "schedules": reply(planned),
+        "alerts": {"data": [{"attributes": a} for a in alerts]},
+    }
+
+    def get(path, **params):
+        if down:
+            raise requests.ConnectionError("SECRET")
+        return replies[path]
+
+    monkeypatch.setattr(departures, "_get", get)
+
+
+def test_only_departures_you_can_reach_are_listed(monkeypatch):
+    serve_mbta(monkeypatch, live=[
+        ("08:05", "too-soon"), ("08:08", "barely"), ("08:20", "a"), (None, "ends-here"),
+        ("08:22", "gone", {"schedule_relationship": "CANCELLED"}),
+    ], planned=[("08:19", "a"), ("08:22", "gone"), ("08:30", "b"), ("08:40", "c", {"pickup_type": 1})])
+    found = departures.fetch(TRAINS, MORNING)
+    assert [(r["leave"], r["depart"], r["live"]) for r in found["rows"]] == [("8:13", "8:20", True), ("8:23", "8:30", False)]
+    assert found["rows"][0]["to"] == "Ashmont" and found["as_of"] == "8:00"
+
+
+def test_only_alerts_that_matter_are_shown(monkeypatch):
+    def alert(header, effect, severity=5, **entity):
+        return {"header": header, "effect": effect, "severity": severity, "informed_entity": [{"route": "Red", **entity}]}
+
+    serve_mbta(monkeypatch, alerts=[
+        alert("Parking", "PARKING_ISSUE", 9), alert("Elsewhere", "STATION_CLOSURE", 9, stop="place-alfcl"),
+        alert("Other way", "DELAY", 9, direction_id=1), alert("Small", "DELAY", 3),
+        alert("Big", "DELAY", 7, stop="place-pktrm", direction_id=0),
+    ])
+    assert departures.fetch(TRAINS, MORNING)["alert"] == "Big"
+
+
+def test_departures_hold_steady_and_outlast_an_outage(monkeypatch, caplog):
+    departures._shown.clear()
+
+    def shown(now=MORNING, **mbta):
+        serve_mbta(monkeypatch, **mbta)
+        return departures.steady(TRAINS, departures.fetch(TRAINS, now), now)
+
+    first = shown(live=[("08:20", "a"), ("08:30", "b")])
+    later = MORNING + timedelta(minutes=5)
+    assert shown(later, live=[("08:21", "a"), ("08:30", "b")]) == first
+    assert shown(later, live=[("08:24", "a"), ("08:30", "b")])["rows"][0]["depart"] == "8:24"
+    # the first has gone by the time of the outage
+    out = shown(MORNING + timedelta(minutes=18), down=True)
+    assert [r["depart"] for r in out["rows"]] == ["8:30"] and out["as_of"] == "8:05"
+    out = shown(MORNING + timedelta(minutes=30), down=True)
+    assert out["rows"] == [] and "MBTA" in out["note"]
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize("dark", [None, "true"])
+def test_departures_fill_the_bottom_panel(plugin, tmp_path, monkeypatch, dark):
+    departures._shown.clear()
+    Image.new("RGB", (400, 300), "lime").save(tmp_path / "a.png")
+    serve_mbta(monkeypatch, live=[("08:20", "a"), ("08:30", "b")], alerts=[
+        {"header": "Delays of about 15 minutes " * 6, "effect": "DELAY", "severity": 5, "informed_entity": [{"route": "Red"}]}])
+    monkeypatch.setattr(plugin, "render_image", lambda *a, **k: pytest.fail("used Chromium"))
+    settings = {**TRAINS, "albumPath": str(tmp_path), "darkMode": dark}
+    setup = plugin._setup
+    monkeypatch.setattr(plugin, "_setup", lambda *a: (*setup(*a)[:3], MORNING))
+
+    def draw(method="generate_image", **extra):
+        return np.array(getattr(plugin, method)({**settings, **extra}, Device()))[:, :674]
+
+    def has(image, color):
+        return (np.abs(image.astype(int) - color).max(axis=2) < 12).sum() > 2000
+
+    for image in (draw(), draw("generate_preview")):
+        assert has(image, calendar_renderer.NOW_RED) and has(image, calendar_renderer.NOW_YELLOW)
+        assert not has(image, (0, 255, 0))
+    assert not (tmp_path / ".album_state.json").exists()  # the album keeps its place
+    assert has(draw(catMode="album"), (0, 255, 0))
+    draw(trainStop="")  # nothing chosen yet
+
+
+def test_departures_fill_in_the_browser_version(plugin, monkeypatch):
+    departures._shown.clear()
+    serve_mbta(monkeypatch, live=[("08:20", "a")])
+    pages = []
+    monkeypatch.setattr(plugin, "render_image", lambda size, html, css, data: pages.append(
+        plugin.env.get_template(html).render({**data, "font_faces": [], "style_sheets": []})) or Image.new("RGB", size))
+    setup = plugin._setup
+    monkeypatch.setattr(plugin, "_setup", lambda *a: (*setup(*a)[:3], MORNING))
+    plugin.generate_image({**TRAINS, "selectedFrame": "Corner"}, Device())
+    assert "Leave by <b>8:13</b>" in pages[0] and "8:20 to Ashmont" in pages[0]
+
+
+@pytest.mark.parametrize("route,shown", [("Green-B", True), ("Green-E", True), ("Red", False), ("66", False), ("../x", False), ("", False)])
+def test_green_line_shows_its_train_above_the_times(monkeypatch, route, shown):
+    serve_mbta(monkeypatch, live=[("08:20", "a")])
+    found = departures.fetch({**TRAINS, "trainRoute": route, "trainColor": "00843D"}, MORNING)
+    assert bool(found["picture"]) == shown
+    image = Image.new("RGB", (1600, 1200), "white")
+    calendar_renderer.draw_departures(image, found, (29, 588, 658, 1173), {})
+    banner = (np.array(image)[:, 40] == calendar_renderer.PANEL_GREEN).all(axis=1)
+    assert (np.flatnonzero(banner).min() > 730) == shown
+    # the picture has no background of its own
+    assert (np.array(image)[588:600, 170:330] == 255).all() == shown

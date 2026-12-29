@@ -92,6 +92,7 @@
       <option value="sprite">Cat sprite</option>
       <option value="room">Cats in room</option>
       <option value="album">Image album</option>
+      <option value="trains">MBTA departures</option>
     </select>
   </div>
   <div class="form-group" id="catColorGroup">
@@ -105,6 +106,26 @@
   <div class="form-group" id="albumGroup">
     <span>Folder path </span>
     <input type="text" name="albumPath" id="albumPath" class="form-input" placeholder="/home/pi/album">
+  </div>
+  <div id="trainGroup" style="display:none">
+    <div class="form-group">
+      <span>Line </span>
+      <select name="trainRoute" id="trainRoute" class="form-input"></select>
+      <span>Toward </span>
+      <select name="trainDirection" id="trainDirection" class="form-input"></select>
+      <span>Stop </span>
+      <select name="trainStop" id="trainStop" class="form-input"></select>
+      <!-- names for the screen, so it doesn't have to look them up -->
+      <input type="hidden" name="trainRouteName" id="trainRouteName">
+      <input type="hidden" name="trainColor" id="trainColor">
+      <input type="hidden" name="trainStopName" id="trainStopName">
+    </div>
+    <div class="form-group">
+      <span>Walk to the stop (minutes) </span>
+      <input type="number" name="trainWalk" id="trainWalk" class="form-input" min="0" max="120" value="5">
+    </div>
+    <span>Only lists departures you can still reach on foot</span>
+    <span id="trainWarning" role="status" style="display:block; color:#cd2425; font-weight:bold"></span>
   </div>
 </div>
 
@@ -278,6 +299,100 @@
 
     calendars.forEach(({ url, color }) => addCalendarInput(url, color));
   });
+</script>
+
+<script>
+  // Lists the MBTA's lines and stops, straight from the MBTA.
+  (function () {
+    const API = 'https://api-v3.mbta.com';
+    const byId = id => document.getElementById(id);
+    const [route, direction, stop] = ['trainRoute', 'trainDirection', 'trainStop'].map(byId);
+    const TYPES = { 0: 'Subway', 1: 'Subway', 2: 'Commuter rail', 3: 'Bus', 4: 'Ferry' };
+    let routes = {}, loading = null, request = 0;
+
+    const option = (value, text) => new Option(text, value);
+    const list = async path => {
+      const response = await fetch(API + path);
+      if (!response.ok) throw new Error(response.status);
+      return (await response.json()).data;
+    };
+    const routeName = r => r.type === 3 ? (/^\d/.test(r.short_name) ? 'Route ' : '') + r.short_name : r.long_name;
+
+    function check(problem) { byId('trainWarning').textContent = problem; }
+
+    function showNames() {
+      const r = routes[route.value];
+      if (r) { byId('trainRouteName').value = routeName(r); byId('trainColor').value = r.color; }
+      if (stop.selectedOptions[0]) byId('trainStopName').value = stop.value ? stop.selectedOptions[0].text : '';
+    }
+
+    function listDirections() {
+      const r = routes[route.value], chosen = direction.value;
+      if (!r) return;
+      direction.replaceChildren(...r.direction_names.map((name, i) =>
+        option(i, r.direction_destinations[i] ? `${r.direction_destinations[i]} (${name})` : name)));
+      direction.value = chosen === '1' ? '1' : '0';
+    }
+
+    async function listStops() {
+      const mine = ++request, chosen = stop.value;
+      if (!route.value) return;
+      try {
+        const stops = await list(`/stops?filter[route]=${encodeURIComponent(route.value)}&filter[direction_id]=${direction.value}&fields[stop]=name`);
+        if (mine !== request) return;  // another line was picked meanwhile
+        stop.replaceChildren(option('', 'Choose a stop'), ...stops.map(s => option(s.id, s.attributes.name)));
+        stop.value = stops.some(s => s.id === chosen) ? chosen : '';
+        showNames();
+        check('');
+        // a bus stop on the other side of the road is a different stop
+        if (stop.value !== chosen) stop.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch { check("Can't load the stops from the MBTA right now"); }
+    }
+
+    function listRoutes() {
+      return loading ||= (async () => {
+        try {
+          const all = await list('/routes?filter[type]=0,1,2,3,4&sort=sort_order');
+          const groups = {}, chosen = route.value;
+          for (const { id, attributes: r } of all) {
+            routes[id] = r;
+            const group = groups[TYPES[r.type]] ||= Object.assign(document.createElement('optgroup'), { label: TYPES[r.type] });
+            group.append(option(id, r.type === 3 ? `${r.short_name}: ${r.long_name}` : r.long_name));
+          }
+          route.replaceChildren(option('', 'Choose a line'), ...Object.values(groups));
+          route.value = routes[chosen] ? chosen : '';
+          listDirections();
+          await listStops();
+        } catch { loading = null; check("Can't load the lines from the MBTA right now"); }
+      })();
+    }
+
+    function toggle() {
+      const on = byId('catMode').value === 'trains';
+      byId('trainGroup').style.display = on ? '' : 'none';
+      if (on) listRoutes();
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      if (loadPluginSettings) {
+        const saved = pluginSettings;
+        // the saved choices stay in the form even if the MBTA can't be reached
+        if (saved.trainRoute) {
+          route.replaceChildren(option(saved.trainRoute, saved.trainRouteName || saved.trainRoute));
+          direction.replaceChildren(option(saved.trainDirection || '0', ''));
+          stop.replaceChildren(option(saved.trainStop || '', saved.trainStopName || ''));
+        }
+        for (const id of ['trainRouteName', 'trainColor', 'trainStopName', 'trainWalk']) {
+          if (saved[id]) byId(id).value = saved[id];
+        }
+      }
+      byId('catMode').addEventListener('change', toggle);
+      route.addEventListener('change', () => { stop.replaceChildren(option('', 'Loading…')); listDirections(); showNames(); listStops(); });
+      direction.addEventListener('change', listStops);
+      stop.addEventListener('change', showNames);
+      toggle();
+    });
+  })();
 </script>
 
 <script>

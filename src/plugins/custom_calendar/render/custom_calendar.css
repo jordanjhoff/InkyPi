@@ -275,6 +275,17 @@ html, body { height: 100%; overflow: hidden; }
   display: block;
 }
 
+/* ── Departures ── */
+.cc-trains { margin-top: 6px; overflow: hidden; }
+.cc-trains-picture { display: block; width: 100%; margin-bottom: 0.6vw; }
+.cc-trains-name { color: #fff; border-radius: 8px; padding: 0.4vw 1vw; font-size: 1.3em; font-weight: 700; }
+.cc-trains-alert { background: rgb(231, 222, 35); color: #000; border-radius: 8px; padding: 0.4vw 1vw; margin-top: 0.6vw; font-weight: 700; }
+.cc-trains-row { display: flex; justify-content: space-between; align-items: baseline; padding: 0.3vw 0; }
+.cc-trains-row + .cc-trains-row { border-top: 1px solid var(--line); }
+.cc-trains-row b { font-size: 1.7em; }
+.cc-trains-row:first-of-type b { font-size: 3.4em; }
+.cc-trains-time { font-size: 0.85em; }
+
 /* ── Rain forecast ── */
 .cc-rain {
   margin-top: 6px;

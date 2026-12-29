@@ -124,8 +124,11 @@ def fetch(settings, now):
         logger.warning(f"MBTA alerts request failed: {type(error).__name__}")
         alert = None
 
-    rows.sort(key=lambda row: row["leave_at"])
-    return {**_labels(settings), "rows": rows[:ROWS], "alert": alert, "as_of": now.strftime("%-I:%M"),
+    rows = sorted(rows, key=lambda row: row["leave_at"])[:ROWS]
+    destinations = {row["to"] for row in rows}
+    return {**_labels(settings), "rows": rows,
+            # when they all go to the same place, it only needs saying once
+            "to": destinations.pop() if len(destinations) == 1 else "", "alert": alert, "as_of": now.strftime("%-I:%M"),
             "note": "" if rows else "No departures soon"}
 
 

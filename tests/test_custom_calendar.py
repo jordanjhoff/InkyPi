@@ -797,7 +797,7 @@ def test_departures_fill_in_the_browser_version(plugin, monkeypatch):
     setup = plugin._setup
     monkeypatch.setattr(plugin, "_setup", lambda *a: (*setup(*a)[:3], MORNING))
     plugin.generate_image({**TRAINS, "selectedFrame": "Corner"}, Device())
-    assert "Leave by <b>8:13</b>" in pages[0] and "8:20 to Ashmont" in pages[0]
+    assert "Leave by <b>8:13</b>" in pages[0] and "departs 8:20 to Ashmont" in pages[0]
 
 
 @pytest.mark.parametrize("route,shown", [("Green-B", True), ("Green-E", True), ("Red", False), ("66", False), ("../x", False), ("", False)])
@@ -895,3 +895,26 @@ def test_incomplete_weather_counts_as_a_failure(plugin, monkeypatch):
     good = plugin.fetch_weather(PLACE, NOW)
     serve_weather(monkeypatch, {"error": "busy"})
     assert plugin.fetch_weather(PLACE, NOW) == good
+
+
+@pytest.mark.parametrize("second,times_named", [("Union Square", 1), ("Government Center", 2)])
+def test_a_shared_destination_is_named_once(monkeypatch, second, times_named):
+    serve_mbta(monkeypatch, live=[("10:23", "a")], planned=[("10:45", "b")])
+    get = departures._get
+
+    def named(path, **params):
+        reply = get(path, **params)
+        for item in reply.get("included", []):
+            item["attributes"]["headsign"] = "Union Square" if item["id"] == "a" else second
+        return reply
+
+    monkeypatch.setattr(departures, "_get", named)
+    found = departures.fetch({**TRAINS, "trainRoute": "Green-D"}, MORNING.replace(hour=10))
+    drawn = []
+    original = calendar_renderer.TextStyle.draw
+    monkeypatch.setattr(calendar_renderer.TextStyle, "draw", lambda self, image, x, y, text, color: (
+        drawn.append(text), original(self, image, x, y, text, color))[1])
+    calendar_renderer.draw_departures(Image.new("RGB", (1600, 1200), "white"), found, (29, 588, 658, 1173), {})
+    assert drawn[0] == "Red Line · Park Street"
+    assert sum("to " in text for text in drawn) == times_named and "to Union Square" in drawn
+    assert not any("…" in text for text in drawn) and "planned " in drawn

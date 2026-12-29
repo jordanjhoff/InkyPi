@@ -129,7 +129,7 @@
       {% if trains.alert %}<div class="cc-trains-alert">{{ trains.alert }}</div>{% endif %}
       {% if trains.note %}<b>{{ trains.note }}</b>{% endif %}
       {% for row in trains.rows %}
-      <div class="cc-trains-row"><span>Leave by <b>{{ row.leave }}</b></span><span>{{ row.depart }}{% if not row.live %} (planned){% endif %}{% if row.to %} to {{ row.to }}{% endif %}</span></div>
+      <div class="cc-trains-row"><span>Leave by <b>{{ row.leave }}</b></span><span>{{ "departs" if row.live else "planned" }} {{ row.depart }}{% if row.to and (loop.first or not trains.to) %} to {{ row.to }}{% endif %}</span></div>
       {% endfor %}
       {% if trains.as_of %}<div class="cc-trains-time">As of {{ trains.as_of }}</div>{% endif %}
     </div>

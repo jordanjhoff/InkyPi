@@ -762,17 +762,27 @@ def draw_departures(image, trains, box, settings):
         text_y = y + 0.3 * vw
         x = label.draw(image, left, text_y + leave.baseline - label.baseline, "Leave by ", color)
         x = leave.draw(image, x, text_y, row["leave"], color) + 1.5 * vw
-        parts = [row["depart"] + ("" if row["live"] else " (planned)"), f"to {row['to']}" if row["to"] else ""]
         baseline = text_y + leave.baseline
-        if i == 0:
+        # when they all go to the same place, only the first one says so
+        destination = f"to {row['to']}" if row["to"] and (i == 0 or not trains.get("to")) else ""
+        if i == 0 and destination:
             # the big one has room for two lines
             below = TextStyle(1.15 * em)
-            text = below.ellipsize(parts[1], right - x)
+            text = below.ellipsize(destination, right - x)
             below.draw(image, right - below.width(text), baseline - below.baseline, text, color)
-            baseline -= 1.35 * em if text else 0
-            parts = parts[:1]
-        text = detail.ellipsize(" ".join(filter(None, parts)), right - x)
-        detail.draw(image, right - detail.width(text), baseline - detail.baseline, text, color)
+            baseline -= 1.35 * em
+            destination = ""
+        kind = "departs " if row["live"] else "planned "
+        text = " ".join(filter(None, (row["depart"], destination)))
+        for scale in (1.0, 0.9, 0.8):
+            # smaller, before cutting anything off
+            if label.width(kind) + detail.width(text) <= right - x:
+                break
+            label = detail = TextStyle(scale * em)
+        text = detail.ellipsize(text, right - x - label.width(kind))
+        x = right - detail.width(text)
+        detail.draw(image, x, baseline - detail.baseline, text, color)
+        label.draw(image, x - label.width(kind), baseline - label.baseline, kind, color)
         y += height
 
 

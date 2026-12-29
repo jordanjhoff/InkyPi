@@ -80,6 +80,10 @@ WEATHER_LAYOUTS = {
     "rain": ("temp_f", "feels_like_f", "condition_text", "icon_path", "rain_hours"),
     "compact": ("temp_f", "feels_like_f", "summary", "icon_path"),
     "hours": ("temp_f", "feels_like_f", "condition_text", "next_hours"),
+    "beside": ("temp_f", "feels_like_f", "high_f", "low_f", "summary", "icon_path"),
+    "range": ("temp_f", "high_f", "low_f", "summary", "icon_path"),
+    "advice": ("temp_f", "feels_like_f", "summary", "icon_path", "advice"),
+    "graph": ("temp_f", "feels_like_f", "summary", "graph_hours"),
 }
 
 # Smallest difference worth redrawing the screen for. Anything else counts at once.
@@ -242,6 +246,10 @@ class CustomCalendar(BasePlugin):
             )
         if isinstance(old, list) and isinstance(new, list):
             return len(old) != len(new) or any(map(self._weather_changed, old, new))
+        if key == "advice":
+            # It follows from the summary and temperature, which are compared
+            # themselves. Alone it could flip back and forth around a threshold.
+            return False
         if key in WEATHER_STEPS and None not in (old, new):
             return abs(old - new) >= WEATHER_STEPS[key]
         return old != new
@@ -302,6 +310,14 @@ class CustomCalendar(BasePlugin):
                     {"label": hour["label"], "pct": hour["pct"]} for hour in hours[:8]
                 ],
                 "summary": self._summarize(weather_code, hours[1:]) or condition,
+                "advice": self._advise(
+                    [weather_code] + [hour["code"] for hour in hours[1:13]],
+                    current.get("apparent_temperature", 0),
+                ),
+                "graph_hours": [
+                    {"label": hour["label"], "pct": hour["pct"], "hour_f": hour["temp_f"]}
+                    for hour in hours[:8]
+                ],
                 "high_f": today.get("high_f"),
                 "low_f": today.get("low_f"),
                 # every other hour, starting with the next one
@@ -359,6 +375,21 @@ class CustomCalendar(BasePlugin):
             if precipitation(hour["code"]):
                 return f"{precipitation(hour['code'])} from {hour['label']}"
         return None
+
+    def _advise(self, codes, feels_like):
+        """What to bring or wear for the next 12 hours."""
+        falling = {precipitation(code) for code in codes}
+        for kind, advice in (
+            ("Storms", "Watch out for storms"),
+            ("Snow", "Bundle up for snow"),
+            ("Rain", "Bring an umbrella"),
+        ):
+            if kind in falling:
+                return advice
+        for limit, advice in ((35, "Wear a warm coat"), (52, "Take a jacket"), (65, "Take a light layer")):
+            if feels_like < limit:
+                return advice
+        return "Enjoy the weather" if feels_like < 88 else "Stay cool, drink water"
 
     def _simple_icon(self, code, is_day):
         """An icon for a forecast, which would redraw the screen too often if it

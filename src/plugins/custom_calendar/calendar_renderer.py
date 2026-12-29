@@ -345,12 +345,23 @@ def _draw_left(image, data, has_picture, box, vw, color, dark):
     right = split - 1 - 18
     y = top + 8 + 4
 
+    beside = data.get("weather") if data.get("weather_layout") == "beside" else None
     style = TextStyle(3.2 * em, bold=True, line_height=1.0)
     style.draw(image, left, y, data["day_name"], color)
+    if beside:
+        text = f"{beside['temp_f']}°"
+        # "102°" needs to be smaller to fit next to "Wednesday"
+        temp = TextStyle((3.75 if len(text) < 4 else 3.2) * em, bold=True, line_height=1.0)
+        # share the day's baseline
+        temp.draw(image, right - temp.width(text), y + style.baseline - temp.baseline, text, color)
     y += style.line_height + 2
 
     style = TextStyle(1.25 * em)
     style.draw(image, left, y, data["full_date"], color)
+    if beside:
+        feels = TextStyle(1.05 * em)
+        text = f"Feels like {beside['feels_like_f']}°"
+        feels.draw(image, right - feels.width(text), y + style.baseline - feels.baseline, text, color)
     y += style.line_height
 
     if data.get("weather"):
@@ -468,12 +479,127 @@ def _draw_next_hours(image, weather, left, right, y, vw, em, color, dark):
     return y + label.line_height + size + temp.line_height + 4
 
 
+def _draw_beside_date(image, weather, left, right, y, vw, em, color, dark):
+    """The row below the date. _draw_left puts the temperature next to the day."""
+    _fill(image, left, y, right, y + 1, color)
+    y += 9
+    size = 6.8 * vw
+    _draw_icon(image, weather["icon_path"], left, y, size, dark)
+    x = left + size + 1.2 * vw
+    title, small = TextStyle(1.45 * em, bold=True, line_height=1.2), TextStyle(1.05 * em)
+    lines = title.wrap(weather["summary"], right - x)
+    details = "" if weather["high_f"] is None else f"High {weather['high_f']}°  ·  Low {weather['low_f']}°"
+    text_h = len(lines) * title.line_height + (small.line_height if details else 0)
+    height = max(size, text_h)
+    text_y = y + (height - text_h) / 2
+    for line in lines:
+        title.draw(image, x, text_y, line, color)
+        text_y += title.line_height
+    small.draw(image, x, text_y, details, color)
+    return y + height + 4
+
+
+def _draw_range(image, weather, left, right, y, vw, em, color, dark):
+    y = _draw_temp_and_icon(image, weather, left, right, y, vw, color, dark) + 6
+    title = TextStyle(1.3 * em, bold=True)
+    title.draw(image, left, y, weather["summary"], color)
+    y += title.line_height if weather["summary"] else 0
+    low, high = weather["low_f"], weather["high_f"]
+    if low is None:
+        return y + 4
+
+    ends = TextStyle(1.2 * em, bold=True)
+    ends.draw(image, left, y, f"{low}°", color)
+    ends.draw(image, right - ends.width(f"{high}°"), y, f"{high}°", color)
+    x0 = left + ends.width(f"{low}°") + 1.5 * vw
+    x1 = right - ends.width(f"{high}°") - 1.5 * vw
+    middle = y + ends.line_height / 2
+    bar_h, dot = round(0.8 * vw), round(1.8 * vw)
+    _paste_shape(image, x0, middle - bar_h / 2, (x1 - x0, bar_h), color if dark else TODAY_BLUE)
+    share = min(max((weather["temp_f"] - low) / (high - low), 0), 1) if high > low else 0.5
+    # edged in the background colour, to stand out from the bar
+    for size, paint in ((dot + 8, image.getpixel((0, 0))), (dot, NOW_RED)):
+        _paste_shape(image, x0 + share * (x1 - x0) - size / 2, middle - size / 2, (size, size), paint)
+    return y + ends.line_height + 6
+
+
+def _paste_shape(image, x, y, size, color):
+    """A bar with round ends, or a dot."""
+    size = (max(1, round(size[0])), max(1, round(size[1])))
+    image.paste(color, (round(x), round(y), round(x) + size[0], round(y) + size[1]), _rounded_mask(size, size[1] / 2))
+
+
+def _draw_advice(image, weather, left, right, y, vw, em, color, dark):
+    temp = TextStyle(9.5 * vw, bold=True, line_height=1.0)
+    temp.draw(image, left, y, f"{weather['temp_f']}°", color)
+    size = 9 * vw
+    _draw_icon(image, weather["icon_path"], right - size, y + (temp.line_height - size) / 2, size, dark)
+    y += temp.line_height + 10
+
+    title = TextStyle(1.6 * em, bold=True, line_height=1.2)
+    small = TextStyle(1.05 * em, bold=True, line_height=1.3)
+    pad = 1.2 * vw
+    details = [weather["summary"]] if weather["summary"] else []
+    details.append(f"Feels like {weather['feels_like_f']}°")
+    lines = [(title, line) for line in title.wrap(weather["advice"], right - left - 2 * pad)]
+    lines += [(small, line) for line in small.wrap("  ·  ".join(details), right - left - 2 * pad)]
+    height = sum(style.line_height for style, _ in lines) + 1.6 * vw
+
+    def content(tile, dx, dy):
+        line_y = y + 0.8 * vw
+        for style, line in lines:
+            style.draw(tile, left + pad - dx, line_y - dy, line, WHITE)
+            line_y += style.line_height
+
+    _paste_box(image, (left, y, right, y + height), TODAY_BLUE, 12, content)
+    return y + height + 8
+
+
+def _draw_graph(image, weather, left, right, y, vw, em, color, dark):
+    """A temperature line over bars for the chance of rain."""
+    y = _draw_temp_and_text(
+        image, weather, weather["summary"], left, right, y, 9.5 * vw, em, vw, color
+    ) + 8
+    hours = weather["graph_hours"]
+    if not hours:
+        return y
+    label, number = TextStyle(0.8 * em), TextStyle(0.9 * em, bold=True)
+    width = (right - left) / len(hours)
+    temps = [hour["hour_f"] for hour in hours]
+    # at least 8 degrees tall, so that a steady day looks steady
+    spread = max(max(temps) - min(temps), 8)
+    line_h = 2.5 * vw
+    line_top = y + number.line_height + 8
+    # without rain there are no bars to leave room for
+    bar_h = (4.5 if any(hour["pct"] >= 10 for hour in hours) else 0) * vw
+    base = line_top + line_h + 12 + bar_h
+
+    points = [
+        (left + (i + 0.5) * width, line_top + (max(temps) - temp) / spread * line_h)
+        for i, temp in enumerate(temps)
+    ]
+    ImageDraw.Draw(image).line(points, fill=NOW_RED, width=round(0.3 * vw), joint="curve")
+    for (x, point_y), hour in zip(points, hours):
+        dot = 0.75 * vw
+        _paste_shape(image, x - dot / 2, point_y - dot / 2, (dot, dot), NOW_RED)
+        text = f"{hour['hour_f']}°"
+        number.draw(image, x - number.width(text) / 2, point_y - 8 - number.line_height, text, color)
+        _fill(image, x - vw, base - bar_h * hour["pct"] / 100, x + vw, base, color if dark else TODAY_BLUE)
+        label.draw(image, x - label.width(hour["label"]) / 2, base + 1, hour["label"], color)
+    _fill(image, left, base, right, base + 1, color)
+    return base + 1 + label.line_height + 4
+
+
 # "classic" is _draw_weather
 WEATHER_LAYOUTS = {
     "sentence": _draw_sentence,
     "rain": _draw_rain_chart,
     "compact": _draw_compact,
     "hours": _draw_next_hours,
+    "beside": _draw_beside_date,
+    "range": _draw_range,
+    "advice": _draw_advice,
+    "graph": _draw_graph,
 }
 
 

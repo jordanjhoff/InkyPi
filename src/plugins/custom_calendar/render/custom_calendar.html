@@ -16,8 +16,9 @@
 
   <!-- ── LEFT PANEL ── -->
   <div class="cc-left">
-    <div class="cc-day-name">{{ day_name }}</div>
-    <div class="cc-full-date">{{ full_date }}</div>
+    {% set beside = weather and weather_layout == "beside" %}
+    <div class="cc-day-name{% if beside %} cc-w-beside{% endif %}">{{ day_name }}{% if beside %}<span{% if weather.temp_f | string | length > 2 %} class="cc-w-long"{% endif %}>{{ weather.temp_f }}°</span>{% endif %}</div>
+    <div class="cc-full-date{% if beside %} cc-w-beside{% endif %}">{{ full_date }}{% if beside %}<span>Feels like {{ weather.feels_like_f }}°</span>{% endif %}</div>
 
     {% if weather %}
     <div class="cc-weather">
@@ -51,6 +52,46 @@
         <div><span>{{ h.label }}</span>{{ icon(h.icon_path) }}<b>{{ h.hour_f }}°</b></div>
         {% endfor %}
       </div>
+
+      {% elif weather_layout == "beside" %}
+      <div class="cc-w-row cc-w-below">
+        {{ icon(weather.icon_path) }}
+        <div><b>{{ weather.summary }}</b>{% if weather.high_f is not none %}<span>High {{ weather.high_f }}° &nbsp;·&nbsp; Low {{ weather.low_f }}°</span>{% endif %}</div>
+      </div>
+
+      {% elif weather_layout == "range" %}
+      {{ temp_and_icon() }}
+      <div class="cc-w-title">{{ weather.summary }}</div>
+      {% if weather.low_f is not none %}
+      {%- set spread = weather.high_f - weather.low_f -%}
+      {%- set share = [[(weather.temp_f - weather.low_f) / spread, 0] | max, 1] | min if spread > 0 else 0.5 %}
+      <div class="cc-w-row cc-w-range">
+        <b>{{ weather.low_f }}°</b><div><i style="left:{{ (share * 100) | round(2) }}%"></i></div><b>{{ weather.high_f }}°</b>
+      </div>
+      {% endif %}
+
+      {% elif weather_layout == "advice" %}
+      <div class="cc-w-row cc-w-advice-top"><div class="cc-w-temp">{{ weather.temp_f }}°</div>{{ icon(weather.icon_path) }}</div>
+      <div class="cc-w-advice">
+        <b>{{ weather.advice }}</b>
+        <span>{% if weather.summary %}{{ weather.summary }} &nbsp;·&nbsp; {% endif %}Feels like {{ weather.feels_like_f }}°</span>
+      </div>
+
+      {% elif weather_layout == "graph" %}
+      <div class="cc-w-row cc-w-now">{{ temp_and_text(weather.summary) }}</div>
+      {% if weather.graph_hours %}
+      {%- set hours = weather.graph_hours -%}
+      {%- set warmest = hours | map(attribute="hour_f") | max -%}
+      {%- set spread = [warmest - (hours | map(attribute="hour_f") | min), 8] | max %}
+      <div class="cc-w-line">
+        <svg viewBox="0 0 {{ hours | length }} 1" preserveAspectRatio="none"><polyline points="{% for h in hours %}{{ loop.index0 + 0.5 }},{{ (warmest - h.hour_f) / spread }} {% endfor %}"/></svg>
+        {% for h in hours %}<div><i style="top:{{ (warmest - h.hour_f) / spread * 100 }}%"><b>{{ h.hour_f }}°</b></i></div>{% endfor %}
+      </div>
+      <div class="cc-w-chart cc-w-thin{% if not hours | selectattr("pct", "ge", 10) | list %} cc-w-flat{% endif %}">
+        {% for h in hours %}<div class="cc-w-bar"><i style="height:{{ h.pct }}%"></i></div>{% endfor %}
+      </div>
+      <div class="cc-w-labels">{% for h in hours %}<span>{{ h.label }}</span>{% endfor %}</div>
+      {% endif %}
 
       {% else %}
       <div class="cc-weather-top">

@@ -447,7 +447,7 @@ def test_sentence_says_when_rain_starts_or_stops(plugin, monkeypatch, current, h
     assert plugin.fetch_weather(PLACE, NOW)["summary"] == text
 
 
-@pytest.mark.parametrize("layout", ["classic", "sentence", "rain", "compact", "hours", "nonsense", None])
+@pytest.mark.parametrize("layout", ["classic", "sentence", "rain", "compact", "hours", "beside", "range", "advice", "graph", "nonsense", None])
 @pytest.mark.parametrize("dark", [None, "true"])
 @pytest.mark.parametrize("pct,current", [(60, 61), (0, 99)])
 def test_every_weather_layout_draws(plugin, monkeypatch, layout, dark, pct, current):
@@ -466,6 +466,42 @@ def test_every_weather_layout_draws(plugin, monkeypatch, layout, dark, pct, curr
     assert (plain[:, :674] == forecast[:, :674]).all()
     assert (plain[:, 674:] != forecast[:, 674:]).any()
     assert (forecast[1179, 750:1560] != paper).any()
+
+
+@pytest.mark.parametrize("codes,feels,advice", [
+    ([3, 61, 95], 70, "Watch out for storms"),
+    ([3, 61], 20, "Bring an umbrella"),
+    ([73, 61], 20, "Bundle up for snow"),
+    ([3, 0], 20, "Wear a warm coat"),
+    ([0], 75, "Enjoy the weather"),
+    ([0], 95, "Stay cool, drink water"),
+])
+def test_advice_fits_the_weather(plugin, codes, feels, advice):
+    assert plugin._advise(codes, feels) == advice
+
+
+def test_long_day_and_temperature_do_not_touch():
+    weather = {"temp_f": 102, "feels_like_f": 110, "low_f": 80, "high_f": 104, "summary": "Clear sky", "icon_path": None}
+    data = {**page([]), "day_name": "Wednesday", "weather": weather, "weather_layout": "beside"}
+    image = Image.new("RGB", (1600, 1200), "white")
+    calendar_renderer._draw_left(image, data, False, (29, 29, 677, 1181), 16, (0, 0, 0), False)
+    empty = (np.array(image)[45:100, 350:560] == 255).all(axis=(0, 2))
+    widest = max(len(run) for run in "".join("x" if e else " " for e in empty).split())
+    assert widest >= 20
+
+
+def test_range_dot_stays_on_the_bar():
+    def dot(temp, low=40, high=60):
+        weather = {"temp_f": temp, "low_f": low, "high_f": high, "summary": "Rain", "icon_path": None}
+        data = {**page([]), "weather": weather, "weather_layout": "range"}
+        image = Image.new("RGB", (1600, 1200), "white")
+        calendar_renderer._draw_left(image, data, False, (29, 29, 677, 1181), 16, (0, 0, 0), False)
+        red = (np.array(image) == calendar_renderer.NOW_RED).all(axis=2)
+        return np.flatnonzero(red.any(axis=0)).mean()
+
+    assert dot(40) < dot(50) < dot(60)
+    assert dot(30) == dot(40) and dot(70) == dot(60)  # past today's range
+    assert dot(50, 50, 50) == pytest.approx(dot(50), abs=2)
 
 
 def test_only_visible_weather_changes_redraw(plugin, monkeypatch):

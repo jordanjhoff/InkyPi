@@ -870,6 +870,11 @@ def _draw_grid(image, data, box, vw, color, background):
     # hours are labelled where they start, so the last one needs its end too
     hour_style.draw(image, left, bottom + 1, _hour_label(data["end_hour"]), color)
 
+    if data.get("notes"):
+        note = TextStyle(0.85 * em, bold=True, line_height=1.0)
+        text = "  ·  ".join(data["notes"])
+        note.draw(image, right - note.width(text), bottom + 1, text, color)
+
     now_visible = 0 <= data["now_hour"] - data["start_hour"] < total
     now_top = grid_top + (data["now_hour"] - data["start_hour"]) * row_h
     for x, day in zip(columns, days):

@@ -811,3 +811,87 @@ def test_green_line_shows_its_train_above_the_times(monkeypatch, route, shown):
     assert (np.flatnonzero(banner).min() > 730) == shown
     # the picture has no background of its own
     assert (np.array(image)[588:600, 170:330] == 255).all() == shown
+
+
+@pytest.fixture
+def outage(plugin, monkeypatch):
+    """Draw the page at a given time, with or without a connection."""
+    custom_calendar._last_good.clear()
+    seen = []
+    monkeypatch.setattr(plugin, "draw", lambda size, data, settings: seen.append(data))
+    real_setup, clock = plugin._setup, [NOW]
+    monkeypatch.setattr(plugin, "_setup", lambda *a: (*real_setup(*a)[:3], clock[0]))
+    text = ics(event("Dinner", "28T1900", "28T2000"), event("Later", "02T1200", "02T1300").replace("202612", "202701"))
+
+    def get(url, **kwargs):
+        if isinstance(clock[1], Exception):
+            raise clock[1]
+
+        class Reply:
+            text = clock[1] or ""
+            raise_for_status = staticmethod(lambda: None)
+            json = staticmethod(forecast_reply)
+
+        Reply.text = clock[1] if clock[1] is not None else calendar
+        return Reply
+
+    calendar = text
+    clock.append(None)
+    monkeypatch.setattr(requests, "get", get)
+
+    def refresh(now, reply=None):
+        clock[:] = [now, reply]
+        plugin.generate_image({**PLACE, "calendarURLs[]": ["https://outage/a.ics"], "calendarColors[]": ["#ff0000"],
+                               "weatherLayout": "rain"}, Device())
+        data = seen[-1]
+        titles = [e["title"] for d in data["days"] for e in d["timed_events"]]
+        return titles, data["weather"], data["notes"]
+
+    return refresh
+
+
+DOWN = requests.Timeout("SECRET")
+
+
+def test_last_good_weather_and_events_outlast_an_outage(outage, caplog):
+    titles, weather, notes = outage(NOW)
+    assert titles == ["Dinner"] and weather and notes == []
+
+    # the hour changes during the outage, which used to lose the weather
+    titles, weather, notes = outage(NOW + timedelta(minutes=59), DOWN)
+    assert titles == ["Dinner"] and weather["temp_f"] == 49 and notes == []
+    titles, weather, notes = outage(NOW + timedelta(hours=2), DOWN)
+    assert titles == ["Dinner"] and notes == ["Weather as of 5pm", "Calendar as of 5pm"]
+    assert weather["rain_hours"][0]["label"] == "7pm"  # no hours gone by
+
+    # the next day: old weather is dropped, and a day further on is shown
+    titles, weather, notes = outage(NOW + timedelta(days=1), DOWN)
+    assert titles == ["Later"] and weather is None and notes == ["Calendar as of Mon 5pm"]
+    # back again
+    titles, weather, notes = outage(NOW + timedelta(days=1, hours=1))
+    assert titles == ["Later"] and weather and notes == []
+    assert "SECRET" not in caplog.text
+
+
+def test_a_page_that_is_not_a_calendar_does_not_wipe_the_events(outage):
+    outage(NOW)
+    assert outage(NOW, "<html>Please sign in</html>")[0] == ["Dinner"]
+    # but an empty calendar is a real answer
+    assert outage(NOW, ics())[0] == []
+
+
+def test_notes_are_drawn_below_the_calendar(plugin):
+    def drawn(notes):
+        data = {**page(build(plugin, [], [])), "end_hour": 22, "notes": notes}
+        return np.array(calendar_renderer.render_page((1600, 1200), data, {})[0])
+
+    changed = np.argwhere((drawn([]) != drawn(["Weather as of 5pm", "Calendar as of Mon 5pm"])).any(axis=2))
+    assert changed[:, 0].min() > 1160 and changed[:, 1].min() > 1000 and changed[:, 1].max() < 1572
+
+
+def test_incomplete_weather_counts_as_a_failure(plugin, monkeypatch):
+    custom_calendar._last_good.clear()
+    serve_weather(monkeypatch, forecast_reply())
+    good = plugin.fetch_weather(PLACE, NOW)
+    serve_weather(monkeypatch, {"error": "busy"})
+    assert plugin.fetch_weather(PLACE, NOW) == good

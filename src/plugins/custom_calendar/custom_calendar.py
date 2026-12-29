@@ -29,10 +29,13 @@ _weather_cache = {}  # {fingerprint of the page without weather: weather shown}
 _picture_cache = {}  # {page fingerprint: picture}, most recent last
 _last_rows = {}  # {sprite sheet path: row last shown}, to avoid repeats
 _sprite_cache = {}  # {filepath: [(col, row), ...]}
+_last_good = {}  # {("weather", lat, lon) or ("calendar", url): (when, download)}
 _preview_cache = {}  # {what: (when it was fetched, value)}
 _draw_lock = threading.Lock()  # a preview and a refresh share the loaded fonts
 
 PREVIEW_CACHE_SECONDS = 600
+WEATHER_LASTS = timedelta(hours=6)  # after that it says more about the past
+WORTH_NOTING = timedelta(hours=1)
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +140,7 @@ class CustomCalendar(BasePlugin):
         with ThreadPoolExecutor(max_workers=4) as pool:
             trains_job = pool.submit(departures.fetch, settings, now) if show_trains else None
             weather_job = pool.submit(self.fetch_weather, settings, now)
-            calendar_jobs = [pool.submit(self.download_calendar, url) for url in urls]
+            calendar_jobs = [pool.submit(self._download_nearby, url, now, tz) for url in urls]
             weather = weather_job.result()
             calendar_texts = [job.result() for job in calendar_jobs]
         downloaded = time.monotonic()
@@ -249,6 +252,7 @@ class CustomCalendar(BasePlugin):
             "hour_marker": marker,
             "bold_events": bold_events,
             "shortest_event": calendar_renderer.shortest_event(end_hour - start_hour),
+            "notes": self._notes(settings, now),
             "today_iso": now.date().isoformat(),
             "plugin_settings": settings,
         }
@@ -350,56 +354,64 @@ class CustomCalendar(BasePlugin):
         lon = settings.get("longitude", "").strip()
         if not lat or not lon:
             return None
+        key = "weather", lat, lon
         try:
             resp = requests.get(OPEN_METEO_URL.format(
                 lat=lat, lon=lon, timezone=quote(str(now.tzinfo), safe="/"),
             ), timeout=15)
             resp.raise_for_status()
             data = resp.json()
-            current = data.get("current", {})
-            weather_code = current.get("weather_code", 0)
-            is_day = current.get("is_day", 1)
-            icon_name = self._weather_code_to_icon(weather_code, is_day)
-
-            hours = self._upcoming_hours(data.get("hourly", {}), now)
-            condition = WMO_DESCRIPTIONS.get(weather_code, "")
-            forecast = self._daily_forecast(data.get("daily", {}), now.date())
-            today = forecast[0] or {}
-
-            return {
-                "temp_f": round(current.get("temperature_2m", 0)),
-                "feels_like_f": round(current.get("apparent_temperature", 0)),
-                "humidity": round(current.get("relative_humidity_2m", 0)),
-                "condition_text": condition,
-                "icon_path": self._icon_path(icon_name),
-                "rain_hours": [
-                    {"label": hour["label"], "pct": hour["pct"]} for hour in hours[:8]
-                ],
-                "summary": self._summarize(weather_code, hours[1:]) or condition,
-                "advice": self._advise(
-                    [weather_code] + [hour["code"] for hour in hours[1:13]],
-                    current.get("apparent_temperature", 0),
-                ),
-                "graph_hours": [
-                    {"label": hour["label"], "pct": hour["pct"], "hour_f": hour["temp_f"]}
-                    for hour in hours[:8]
-                ],
-                "high_f": today.get("high_f"),
-                "low_f": today.get("low_f"),
-                # every other hour, starting with the next one
-                "next_hours": [
-                    {
-                        "label": hour["label"],
-                        "hour_f": hour["temp_f"],
-                        "icon_path": self._icon_path(self._simple_icon(hour["code"], hour["is_day"])),
-                    }
-                    for hour in hours[1:9:2]
-                ],
-                "forecast": forecast,
-            }
+            weather = self._read_weather(data, now)
+            _last_good[key] = now, data
+            return weather
         except Exception as e:
             logger.error(f"OpenMeteo weather request failed: {describe_failure(e)}")
-            return None
+        when, data = _last_good.get(key, (None, None))
+        # read again, so that hours and days gone by drop out
+        return self._read_weather(data, now) if data and now - when < WEATHER_LASTS else None
+
+    def _read_weather(self, data, now):
+        current = data["current"]
+        weather_code = current.get("weather_code", 0)
+        is_day = current.get("is_day", 1)
+        icon_name = self._weather_code_to_icon(weather_code, is_day)
+
+        hours = self._upcoming_hours(data.get("hourly", {}), now)
+        condition = WMO_DESCRIPTIONS.get(weather_code, "")
+        forecast = self._daily_forecast(data.get("daily", {}), now.date())
+        today = forecast[0] or {}
+
+        return {
+            "temp_f": round(current["temperature_2m"]),
+            "feels_like_f": round(current.get("apparent_temperature", 0)),
+            "humidity": round(current.get("relative_humidity_2m", 0)),
+            "condition_text": condition,
+            "icon_path": self._icon_path(icon_name),
+            "rain_hours": [
+                {"label": hour["label"], "pct": hour["pct"]} for hour in hours[:8]
+            ],
+            "summary": self._summarize(weather_code, hours[1:]) or condition,
+            "advice": self._advise(
+                [weather_code] + [hour["code"] for hour in hours[1:13]],
+                current.get("apparent_temperature", 0),
+            ),
+            "graph_hours": [
+                {"label": hour["label"], "pct": hour["pct"], "hour_f": hour["temp_f"]}
+                for hour in hours[:8]
+            ],
+            "high_f": today.get("high_f"),
+            "low_f": today.get("low_f"),
+            # every other hour, starting with the next one
+            "next_hours": [
+                {
+                    "label": hour["label"],
+                    "hour_f": hour["temp_f"],
+                    "icon_path": self._icon_path(self._simple_icon(hour["code"], hour["is_day"])),
+                }
+                for hour in hours[1:9:2]
+            ],
+            "forecast": forecast,
+        }
 
     def _icon_path(self, name):
         return os.path.join(resolve_path("plugins"), "weather", "icons", f"{name}.png")
@@ -763,17 +775,38 @@ class CustomCalendar(BasePlugin):
         try:
             response = requests.get(url, timeout=30)
             response.raise_for_status()
+            if "BEGIN:VCALENDAR" not in response.text:
+                raise ValueError("not a calendar")  # such as a sign-in page
             return response.text
         except Exception as e:
             logger.error(f"Failed to fetch calendar from {site_name(url)}: {describe_failure(e)}")
             return None
 
     def _download_nearby(self, url, now, tz):
-        """The calendar's ICS text around the visible days, which is all a preview
-        needs. The full text can be too large to hold on to."""
+        """The calendar's ICS text around the visible days, or the last one
+        downloaded if it can't be reached. The full text can be too large to keep."""
+        key = "calendar", url
         text = self.download_calendar(url)
-        today = tz.localize(datetime(now.year, now.month, now.day))
-        return text and self._drop_distant_events(text, today, today + timedelta(days=5))
+        if text is not None:
+            today = tz.localize(datetime(now.year, now.month, now.day))
+            # a week, so that it stays useful if the days move on during an outage
+            _last_good[key] = now, self._drop_distant_events(text, today, today + timedelta(days=7))
+        return _last_good.get(key, (None, None))[1]
+
+    def _notes(self, settings, now):
+        """Say so when what's shown is old because downloads keep failing."""
+        place = (settings.get("latitude") or "").strip(), (settings.get("longitude") or "").strip()
+        weather = [("weather", *place)]
+        calendars = [("calendar", url) for url, _ in self.get_calendars(settings)]
+        notes = []
+        for name, keys in (("Weather", weather), ("Calendar", calendars)):
+            oldest = min((_last_good[key][0] for key in keys if key in _last_good), default=now)
+            age = now - oldest
+            if age < WORTH_NOTING or (name == "Weather" and age >= WEATHER_LASTS):
+                continue
+            day = "" if oldest.date() == now.date() else oldest.strftime("%a ")
+            notes.append(f"{name} as of {day}{self._fmt_hour(oldest.hour)}")
+        return notes
 
     _EVENT_RE = re.compile(r"^BEGIN:VEVENT\r?\n.*?^END:VEVENT[ \t]*(?:\r?\n|\Z)", re.S | re.M)
     _UNUSUAL_RE = re.compile(r"^(?:RDATE|DURATION)[;:]|RANGE=", re.M)

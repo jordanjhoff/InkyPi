@@ -228,6 +228,7 @@
         {%- else -%}{{ end_hour - 12 }}pm
         {%- endif -%}
       </div>
+      {% if notes %}<div class="cc-end-label cc-notes">{{ notes | join(" \u00a0·\u00a0 ") }}</div>{% endif %}
     </div><!-- .cc-grid -->
   </div><!-- .cc-right -->
 

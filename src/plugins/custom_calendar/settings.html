@@ -79,6 +79,23 @@
 <div class="form-group">
   <label class="form-label">Weather</label>
   <div class="form-group">
+    <span>Layout </span>
+    <select name="weatherLayout" id="weatherLayout" class="form-input">
+      <option value="classic">A: Classic</option>
+      <option value="sentence">B: One sentence</option>
+      <option value="rain">C: Rain chart</option>
+      <option value="compact">D: Compact</option>
+      <option value="hours">E: Next few hours</option>
+    </select>
+  </div>
+  <div class="form-group">
+    <span>Five-day forecast above the calendar </span>
+    <div class="toggle-container">
+      <input type="checkbox" name="showForecast" id="showForecast" class="toggle-checkbox" value="true">
+      <label for="showForecast" class="toggle-label"></label>
+    </div>
+  </div>
+  <div class="form-group">
     <span>Latitude </span>
     <input readonly type="text" id="latitude" name="latitude" class="form-input" />
   </div>
@@ -181,6 +198,8 @@
       document.getElementById('hourMarker').value = pluginSettings.hourMarker || 'yellow';
       document.getElementById('boldEvents').value = pluginSettings.boldEvents || 'true';
       document.getElementById('boldEventsToggle').checked = pluginSettings.boldEvents !== 'false';
+      document.getElementById('weatherLayout').value = pluginSettings.weatherLayout || 'classic';
+      document.getElementById('showForecast').checked = pluginSettings.showForecast === 'true';
       document.getElementById('darkMode').checked = pluginSettings.darkMode === 'true';
       document.getElementById('timeMode').value = pluginSettings.timeMode || 'fixed';
       document.getElementById('startHour').value    = pluginSettings.startHour    ?? '6';

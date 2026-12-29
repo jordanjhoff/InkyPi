@@ -328,3 +328,63 @@ html, body { height: 100%; overflow: hidden; }
   background: linear-gradient(rgb(205, 36, 37), rgb(205, 36, 37)) no-repeat 0 0 / 100% calc(1em + 8px);
   border-radius: 4px;
 }
+
+/* ── Weather layouts B to E ── */
+.cc-w-dim { filter: url(#cc-dim); }
+.cc-w-sun { filter: url(#cc-sun); }
+
+.cc-w-row { display: flex; align-items: center; }
+.cc-w-temp { font-weight: 700; line-height: 1.0; }
+
+.cc-w-big { justify-content: space-between; height: 12vw; margin-bottom: 6px; }
+.cc-w-big .cc-w-temp { font-size: 12vw; }
+.cc-w-big .cc-w-icon { width: 10.5vw; height: 10.5vw; }
+
+.cc-w-text { margin-left: 1.5vw; }
+.cc-w-text b { display: block; font-size: 1.3em; font-weight: 700; line-height: 1.2; }
+.cc-w-text span { display: block; font-size: 1.05em; }
+
+/* B */
+.cc-w-summary { font-size: 1.5em; font-weight: 700; }
+.cc-w-details { font-size: 1.05em; margin-bottom: 4px; }
+
+/* C */
+.cc-w-heading { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.cc-w-heading b { font-size: 1.3em; font-weight: 700; }
+.cc-w-dry { margin-bottom: 4px; }
+.cc-w-chart { display: flex; height: 5vw; border-bottom: 1px solid var(--line); }
+.cc-w-bar { flex: 1; display: flex; align-items: flex-end; padding: 0 4px; }
+.cc-w-bar i { width: 100%; background: var(--bar); }
+.cc-w-labels { display: flex; font-size: 0.8em; margin-bottom: 4px; }
+.cc-w-labels span { flex: 1; text-align: center; }
+
+/* D */
+.cc-w-compact { margin-bottom: 6px; }
+.cc-w-compact .cc-w-temp { font-size: 7.5vw; margin-left: 1vw; }
+.cc-w-compact .cc-w-icon { width: 7.5vw; height: 7.5vw; align-self: flex-start; }
+
+/* E */
+.cc-w-now { margin-bottom: 8px; }
+.cc-w-now .cc-w-temp { font-size: 9.5vw; }
+.cc-w-hours { display: flex; margin-bottom: 4px; }
+.cc-w-hours div { flex: 1; display: flex; flex-direction: column; align-items: center; }
+.cc-w-hours span { font-size: 0.95em; }
+.cc-w-hours b { font-size: 1.2em; font-weight: 700; }
+.cc-w-hours .cc-w-icon { width: 5.25vw; height: 5.25vw; }
+
+/* ── Five-day forecast ── */
+.cc-with-forecast { grid-template-rows: auto auto auto 1fr; }
+.cc-forecast, .cc-forecast-gutter { border-bottom: 1px solid var(--line); }
+.cc-forecast {
+  height: calc(5.2vw + 1px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4vw;
+  border-left: 1px solid var(--line);
+}
+.cc-forecast .cc-w-icon { width: 4.4vw; height: 4.4vw; }
+.cc-forecast b, .cc-forecast span { display: block; line-height: 1.2; }
+.cc-forecast b { font-size: 1.35em; font-weight: 700; }
+.cc-forecast span { font-size: 1.15em; }

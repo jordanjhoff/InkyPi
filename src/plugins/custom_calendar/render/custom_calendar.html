@@ -1,6 +1,18 @@
 {% extends "plugin.html" %}
 {% block content %}
-<div class="cc-root{% if bold_events %} cc-bold{% endif %}" style="--line: {{ plugin_settings.textColor or '#000' }}; --paper: {{ plugin_settings.backgroundColor if plugin_settings.backgroundOption == 'color' else '#fff' }}">
+{% macro icon(path) %}{% if path %}<img class="cc-w-icon{% if not dark %} {{ 'cc-w-sun' if path.endswith('01d.png') else 'cc-w-dim' }}{% endif %}" src="{{ path }}" alt="">{% endif %}{% endmacro %}
+{% macro temp_and_icon() %}<div class="cc-w-row cc-w-big"><div class="cc-w-temp">{{ weather.temp_f }}°</div>{{ icon(weather.icon_path) }}</div>{% endmacro %}
+{% macro temp_and_text(text) %}<div class="cc-w-temp">{{ weather.temp_f }}°</div><div class="cc-w-text"><b>{{ text }}</b><span>Feels like {{ weather.feels_like_f }}°</span></div>{% endmacro %}
+{% set forecast = weather.forecast if weather else none %}
+<!-- darkens the pale weather icons, which the panel would turn into sparse dots -->
+<svg width="0" height="0" style="position:absolute">
+  {% for name, gamma in (("cc-dim", 2.6), ("cc-sun", 1.2)) %}
+  <filter id="{{ name }}" color-interpolation-filters="sRGB"><feComponentTransfer>
+    <feFuncR type="gamma" exponent="{{ gamma }}"/><feFuncG type="gamma" exponent="{{ gamma }}"/><feFuncB type="gamma" exponent="{{ gamma }}"/>
+  </feComponentTransfer></filter>
+  {% endfor %}
+</svg>
+<div class="cc-root{% if bold_events %} cc-bold{% endif %}" style="--line: {{ plugin_settings.textColor or '#000' }}; --bar: {{ (plugin_settings.textColor or '#000') if dark else 'rgb(30, 29, 174)' }}; --paper: {{ plugin_settings.backgroundColor if plugin_settings.backgroundOption == 'color' else '#fff' }}">
 
   <!-- ── LEFT PANEL ── -->
   <div class="cc-left">
@@ -9,6 +21,38 @@
 
     {% if weather %}
     <div class="cc-weather">
+      {% if weather_layout == "sentence" %}
+      {{ temp_and_icon() }}
+      <div class="cc-w-summary">{{ weather.summary }}</div>
+      <div class="cc-w-details">Feels like {{ weather.feels_like_f }}°{% if weather.high_f is not none %} &nbsp;·&nbsp; High {{ weather.high_f }}° &nbsp;·&nbsp; Low {{ weather.low_f }}°{% endif %}</div>
+
+      {% elif weather_layout == "rain" %}
+      {{ temp_and_icon() }}
+      <div class="cc-w-heading"><b>{{ weather.condition_text }}</b><span>Feels like {{ weather.feels_like_f }}°</span></div>
+      {% if weather.rain_hours | selectattr("pct", "ge", 10) | list %}
+      <div class="cc-w-chart">
+        {% for h in weather.rain_hours %}<div class="cc-w-bar"><i style="height:{{ h.pct }}%"></i></div>{% endfor %}
+      </div>
+      <div class="cc-w-labels">{% for h in weather.rain_hours %}<span>{{ h.label }}</span>{% endfor %}</div>
+      {% elif weather.rain_hours %}
+      <div class="cc-w-dry">No rain in the next {{ weather.rain_hours | length }} hours</div>
+      {% endif %}
+
+      {% elif weather_layout == "compact" %}
+      <div class="cc-w-row cc-w-compact">
+        {{ icon(weather.icon_path) }}
+        {{ temp_and_text(weather.summary) }}
+      </div>
+
+      {% elif weather_layout == "hours" %}
+      <div class="cc-w-row cc-w-now">{{ temp_and_text(weather.condition_text) }}</div>
+      <div class="cc-w-hours">
+        {% for h in weather.next_hours %}
+        <div><span>{{ h.label }}</span>{{ icon(h.icon_path) }}<b>{{ h.hour_f }}°</b></div>
+        {% endfor %}
+      </div>
+
+      {% else %}
       <div class="cc-weather-top">
         <div class="cc-temp">{{ weather.temp_f }}<span class="cc-temp-unit">°F</span></div>
         {% if weather.icon_path %}
@@ -21,6 +65,7 @@
       <div class="cc-rain">
         {% for h in weather.rain_hours %}<span class="cc-rain-chip"><span class="cc-rain-label">{{ h.label }}</span> <span class="cc-rain-pct">{{ h.pct }}%</span></span>{% endfor %}
       </div>
+      {% endif %}
       {% endif %}
     </div>
     {% endif %}
@@ -35,7 +80,7 @@
 
   <!-- ── RIGHT PANEL ── -->
   <div class="cc-right">
-    <div class="cc-grid">
+    <div class="cc-grid{% if forecast %} cc-with-forecast{% endif %}">
 
       <!-- Row 1: column headers -->
       <div class="cc-gutter cc-gutter-header"></div>
@@ -44,6 +89,13 @@
         {{ day.header }}
       </div>
       {% endfor %}
+
+      {% if forecast %}
+      <div class="cc-gutter cc-forecast-gutter"></div>
+      {% for day in forecast %}
+      <div class="cc-forecast">{% if day %}{{ icon(day.icon_path) }}<div><b>{{ day.high_f }}°</b><span>{{ day.low_f }}°</span></div>{% endif %}</div>
+      {% endfor %}
+      {% endif %}
 
       <!-- Row 2: all-day events -->
       <div class="cc-gutter cc-allday-gutter">all‑day</div>

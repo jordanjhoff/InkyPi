@@ -28,6 +28,9 @@ WHITE = (255, 255, 255)
 
 GUTTER_W = 52
 
+# How strongly to darken weather icons. The sun is already a strong colour.
+ICON_GAMMA, SUN_GAMMA = 2.6, 1.2
+
 # Jost's ascent / descent, as a fraction of the font size
 ASCENT, DESCENT = 1.070, 0.375
 
@@ -296,6 +299,17 @@ def _margin(settings, side):
         return 5.0
 
 
+def page_background(settings):
+    if settings.get("backgroundOption") == "color" and settings.get("backgroundColor"):
+        return ImageColor.getrgb(settings["backgroundColor"])[:3]
+    return WHITE
+
+
+def is_dark(color):
+    red, green, blue = color
+    return red * 299 + green * 587 + blue * 114 < 128000
+
+
 def render_page(dimensions, data, settings, has_picture=False):
     """Draw everything except the picture in the bottom left.
 
@@ -305,9 +319,7 @@ def render_page(dimensions, data, settings, has_picture=False):
     width, height = dimensions
     vw = width / 100
 
-    background = (255, 255, 255)
-    if settings.get("backgroundOption") == "color" and settings.get("backgroundColor"):
-        background = ImageColor.getrgb(settings["backgroundColor"])[:3]
+    background = page_background(settings)
     text_color = ImageColor.getrgb(settings.get("textColor") or "#000000")[:3]
 
     image = Image.new("RGB", (width, height), background)
@@ -320,12 +332,12 @@ def render_page(dimensions, data, settings, has_picture=False):
     bottom = min(height, height + _margin(settings, "top") - padding)
 
     split = left + 0.42 * (right - left)
-    picture_box = _draw_left(image, data, has_picture, (left, top, split, bottom), vw, text_color)
+    picture_box = _draw_left(image, data, has_picture, (left, top, split, bottom), vw, text_color, is_dark(background))
     _draw_grid(image, data, (split + 10, top, right, bottom), vw, text_color, background)
     return image, picture_box
 
 
-def _draw_left(image, data, has_picture, box, vw, color):
+def _draw_left(image, data, has_picture, box, vw, color, dark):
     left, top, split, bottom = box
     _fill(image, split - 1, top, split, bottom, color)
 
@@ -342,7 +354,8 @@ def _draw_left(image, data, has_picture, box, vw, color):
     y += style.line_height
 
     if data.get("weather"):
-        y = _draw_weather(image, data["weather"], left, right, y + 18, vw, em, color)
+        draw = WEATHER_LAYOUTS.get(data.get("weather_layout"), _draw_weather)
+        y = draw(image, data["weather"], left, right, y + 18, vw, em, color, dark)
 
     if not has_picture:
         return None
@@ -351,7 +364,120 @@ def _draw_left(image, data, has_picture, box, vw, color):
     return left, y + 1 + 6 + 6, right, bottom - 8
 
 
-def _draw_weather(image, weather, left, right, y, vw, em, color):
+def _draw_icon(image, path, x, y, size, dark):
+    """Draw a weather icon, darkened on a light page.
+
+    Most icons are pale, and the panel turns pale colours into sparse dots.
+    """
+    if not path or not os.path.exists(path):
+        return
+    with Image.open(path) as source:
+        icon = source.convert("RGBA").resize((round(size), round(size)), Image.LANCZOS)
+    if not dark:
+        gamma = SUN_GAMMA if os.path.basename(path).startswith("01d") else ICON_GAMMA
+        curve = [round(255 * (value / 255) ** gamma) for value in range(256)]
+        icon = icon.point(curve * 3 + list(range(256)))
+    image.paste(icon, (round(x), round(y)), icon)
+
+
+def _draw_temp_and_icon(image, weather, left, right, y, vw, color, dark):
+    """The temperature on the left and its icon on the right."""
+    temp = TextStyle(12 * vw, bold=True, line_height=1.0)
+    temp.draw(image, left, y, f"{weather['temp_f']}°", color)
+    size = 10.5 * vw
+    _draw_icon(image, weather["icon_path"], right - size, y + (temp.line_height - size) / 2, size, dark)
+    return y + temp.line_height
+
+
+def _draw_temp_and_text(image, weather, text, left, right, y, temp_size, em, vw, color):
+    """The temperature, with a description and what it feels like beside it."""
+    temp = TextStyle(temp_size, bold=True, line_height=1.0)
+    x = temp.draw(image, left, y, f"{weather['temp_f']}°", color) + 1.5 * vw
+    title = TextStyle(1.3 * em, bold=True, line_height=1.2)
+    feels = TextStyle(1.05 * em)
+    lines = title.wrap(text, right - x)
+    text_h = len(lines) * title.line_height + feels.line_height
+    height = max(temp.line_height, text_h)
+    text_y = y + (height - text_h) / 2
+    for line in lines:
+        title.draw(image, x, text_y, line, color)
+        text_y += title.line_height
+    feels.draw(image, x, text_y, f"Feels like {weather['feels_like_f']}°", color)
+    return y + height
+
+
+def _draw_sentence(image, weather, left, right, y, vw, em, color, dark):
+    y = _draw_temp_and_icon(image, weather, left, right, y, vw, color, dark) + 6
+    style = TextStyle(1.5 * em, bold=True)
+    style.draw(image, left, y, weather["summary"], color)
+    y += style.line_height if weather["summary"] else 0
+    style = TextStyle(1.05 * em)
+    details = f"Feels like {weather['feels_like_f']}°"
+    if weather["high_f"] is not None:
+        details += f"  ·  High {weather['high_f']}°  ·  Low {weather['low_f']}°"
+    style.draw(image, left, y, details, color)
+    return y + style.line_height + 4
+
+
+def _draw_rain_chart(image, weather, left, right, y, vw, em, color, dark):
+    y = _draw_temp_and_icon(image, weather, left, right, y, vw, color, dark) + 6
+    title, small = TextStyle(1.3 * em, bold=True), TextStyle(1.0 * em)
+    title.draw(image, left, y, weather["condition_text"], color)
+    feels = f"Feels like {weather['feels_like_f']}°"
+    # share the title's baseline
+    small.draw(image, right - small.width(feels), y + title.baseline - small.baseline, feels, color)
+    y += title.line_height + 6
+
+    hours = weather["rain_hours"]
+    if not any(hour["pct"] >= 10 for hour in hours):
+        small.draw(image, left, y, f"No rain in the next {len(hours)} hours" if hours else "", color)
+        return y + small.line_height + 4
+    label = TextStyle(0.8 * em)
+    width = (right - left) / len(hours)
+    base = y + 5 * vw
+    for i, hour in enumerate(hours):
+        x = left + i * width
+        # the panel's blue is too dark to see on a black page
+        _fill(image, x + 4, base - 5 * vw * hour["pct"] / 100, x + width - 4, base, color if dark else TODAY_BLUE)
+        label.draw(image, x + (width - label.width(hour["label"])) / 2, base + 1, hour["label"], color)
+    _fill(image, left, base, right, base + 1, color)
+    return base + 1 + label.line_height + 4
+
+
+def _draw_compact(image, weather, left, right, y, vw, em, color, dark):
+    size = 7.5 * vw
+    _draw_icon(image, weather["icon_path"], left, y, size, dark)
+    return _draw_temp_and_text(
+        image, weather, weather["summary"], left + size + vw, right, y, size, em, vw, color
+    ) + 6
+
+
+def _draw_next_hours(image, weather, left, right, y, vw, em, color, dark):
+    y = _draw_temp_and_text(
+        image, weather, weather["condition_text"], left, right, y, 9.5 * vw, em, vw, color
+    ) + 8
+    label, temp = TextStyle(0.95 * em), TextStyle(1.2 * em, bold=True)
+    size = 5.25 * vw
+    hours = weather["next_hours"]
+    for i, hour in enumerate(hours):
+        middle = left + (right - left) * (i + 0.5) / len(hours)
+        text = f"{hour['hour_f']}°"
+        label.draw(image, middle - label.width(hour["label"]) / 2, y, hour["label"], color)
+        _draw_icon(image, hour["icon_path"], middle - size / 2, y + label.line_height, size, dark)
+        temp.draw(image, middle - temp.width(text) / 2, y + label.line_height + size, text, color)
+    return y + label.line_height + size + temp.line_height + 4
+
+
+# "classic" is _draw_weather
+WEATHER_LAYOUTS = {
+    "sentence": _draw_sentence,
+    "rain": _draw_rain_chart,
+    "compact": _draw_compact,
+    "hours": _draw_next_hours,
+}
+
+
+def _draw_weather(image, weather, left, right, y, vw, em, color, dark):
     temp = TextStyle(14 * vw, bold=True, line_height=1.0)
     x = temp.draw(image, left, y, str(weather["temp_f"]), color)
     unit = TextStyle(14 * vw * 0.3)
@@ -429,6 +555,24 @@ def _hour_label(hour):
     return "12pm" if hour == 12 else f"{hour - 12}pm"
 
 
+def _forecast_height(vw):
+    return 5.2 * vw + 1
+
+
+def _draw_forecast(image, day, box, vw, em, color, dark):
+    """One day's icon with its high above its low, centered in the box."""
+    x0, y0, x1, y1 = box
+    high, low = f"{day['high_f']}°", f"{day['low_f']}°"
+    top_style = TextStyle(1.35 * em, bold=True, line_height=1.2)
+    low_style = TextStyle(1.15 * em, line_height=1.2)
+    size, gap = 4.4 * vw, 0.4 * vw
+    x = x0 + (x1 - x0 - size - gap - max(top_style.width(high), low_style.width(low))) / 2
+    _draw_icon(image, day["icon_path"], x, (y0 + y1 - size) / 2, size, dark)
+    y = (y0 + y1 - top_style.line_height - low_style.line_height) / 2
+    top_style.draw(image, x + size + gap, y, high, color)
+    low_style.draw(image, x + size + gap, y + top_style.line_height, low, color)
+
+
 def _draw_grid(image, data, box, vw, color, background):
     left, top, right, bottom = box
     em = 1.35 * vw
@@ -444,7 +588,9 @@ def _draw_grid(image, data, box, vw, color, background):
     most_all_day = max(len(day["all_day_events"]) for day in days)
     chip_h = chip.line_height + 4
     all_day_h = max(20, small.line_height + 1, 2 + most_all_day * (chip_h + 1) + 2 + 1)
-    grid_top = header_bottom + all_day_h
+    forecast = (data.get("weather") or {}).get("forecast")
+    all_day_top = header_bottom + (_forecast_height(vw) if forecast else 0)
+    grid_top = all_day_top + all_day_h
 
     # Row 1: headers
     _fill(image, left, header_bottom - 1, left + GUTTER_W, header_bottom, color)
@@ -456,16 +602,24 @@ def _draw_grid(image, data, box, vw, color, background):
         text_x = x + 1 + (col_w - 1 - header.width(day["header"])) / 2
         header.draw(image, text_x, top + 4, day["header"], WHITE if day["is_today"] else color)
 
+    if forecast:
+        _fill(image, left, all_day_top - 1, right, all_day_top, color)
+        for x, day in zip(columns, forecast):
+            _fill(image, x, header_bottom, x + 1, all_day_top, color)
+            if day:
+                box = (x + 1, header_bottom, x + col_w, all_day_top - 1)
+                _draw_forecast(image, day, box, vw, em, color, is_dark(background))
+
     # Row 2: all-day events
     _fill(image, left, grid_top - 1, left + GUTTER_W, grid_top, color)
     label_x = left + GUTTER_W - 4 - small.width("all-day")
     small.draw(
-        image, label_x, header_bottom + (all_day_h - 1 - small.line_height) / 2, "all-day", color
+        image, label_x, all_day_top + (all_day_h - 1 - small.line_height) / 2, "all-day", color
     )
     for x, day in zip(columns, days):
         _fill(image, x, grid_top - 1, x + col_w, grid_top, color)
-        _fill(image, x, header_bottom, x + 1, grid_top, color)
-        y = header_bottom + 2
+        _fill(image, x, all_day_top, x + 1, grid_top, color)
+        y = all_day_top + 2
         for event in day["all_day_events"]:
             _draw_all_day(image, event, (x + 4, y, x + col_w - 3, y + chip_h), chip)
             y += chip_h + 1

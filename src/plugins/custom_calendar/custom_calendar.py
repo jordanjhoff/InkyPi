@@ -9,7 +9,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import numpy as np
 import pytz
@@ -34,8 +34,10 @@ OPEN_METEO_URL = (
     "https://api.open-meteo.com/v1/forecast"
     "?latitude={lat}&longitude={lon}"
     "&current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m"
-    "&hourly=precipitation_probability"
-    "&temperature_unit=fahrenheit&forecast_days=1"
+    "&hourly=precipitation_probability,temperature_2m,weather_code,is_day"
+    "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+    # without a timezone the hours come back in GMT
+    "&temperature_unit=fahrenheit&forecast_days=5&timezone={timezone}"
 )
 
 WMO_DESCRIPTIONS = {
@@ -69,6 +71,30 @@ def site_name(url):
 
 
 HOUR_MARKERS = ("yellow", "line", "outline")
+
+# What each weather layout shows. The rest is dropped, so that a change nobody
+# can see doesn't redraw the screen. The first layout is the default.
+WEATHER_LAYOUTS = {
+    "classic": ("temp_f", "feels_like_f", "humidity", "condition_text", "icon_path", "rain_hours"),
+    "sentence": ("temp_f", "feels_like_f", "high_f", "low_f", "summary", "icon_path"),
+    "rain": ("temp_f", "feels_like_f", "condition_text", "icon_path", "rain_hours"),
+    "compact": ("temp_f", "feels_like_f", "summary", "icon_path"),
+    "hours": ("temp_f", "feels_like_f", "condition_text", "next_hours"),
+}
+
+# Smallest difference worth redrawing the screen for. Anything else counts at once.
+WEATHER_STEPS = {
+    "temp_f": 2, "feels_like_f": 4, "humidity": 15, "pct": 20, "high_f": 3, "low_f": 3, "hour_f": 3,
+}
+
+
+def precipitation(code):
+    """What a weather code means is falling, or None when it's dry."""
+    if code is None or code < 51:
+        return None
+    if code >= 95:
+        return "Storms"
+    return "Snow" if code in (71, 73, 75, 77, 85, 86) else "Rain"
 
 
 def apply_theme(settings):
@@ -132,10 +158,21 @@ class CustomCalendar(BasePlugin):
         if marker not in HOUR_MARKERS:
             marker = HOUR_MARKERS[0]
 
+        layout = settings.get("weatherLayout")
+        if layout not in WEATHER_LAYOUTS:
+            layout = next(iter(WEATHER_LAYOUTS))
+        if weather:
+            shown = WEATHER_LAYOUTS[layout]
+            if settings.get("showForecast") == "true":
+                shown += ("forecast",)
+            weather = {key: weather[key] for key in shown}
+
         template_params = {
             "day_name": now.strftime("%A"),
             "full_date": now.strftime("%B %-d, %Y"),
             "weather": weather,
+            "weather_layout": layout,
+            "dark": calendar_renderer.is_dark(calendar_renderer.page_background(settings)),
             "days": days,
             "start_hour": start_hour,
             "end_hour": end_hour,
@@ -198,18 +235,16 @@ class CustomCalendar(BasePlugin):
         self._trim(_weather_cache)
         return weather
 
-    def _weather_changed(self, old, new):
-        old_rain = {h["label"]: h["pct"] for h in old["rain_hours"]}
-        new_rain = {h["label"]: h["pct"] for h in new["rain_hours"]}
-        return (
-            old["condition_text"] != new["condition_text"]
-            or old["icon_path"] != new["icon_path"]
-            or abs(old["temp_f"] - new["temp_f"]) >= 2
-            or abs(old["feels_like_f"] - new["feels_like_f"]) >= 4
-            or abs(old["humidity"] - new["humidity"]) >= 15
-            or old_rain.keys() != new_rain.keys()
-            or any(abs(pct - new_rain[label]) >= 20 for label, pct in old_rain.items())
-        )
+    def _weather_changed(self, old, new, key=None):
+        if isinstance(old, dict) and isinstance(new, dict):
+            return old.keys() != new.keys() or any(
+                self._weather_changed(value, new[name], name) for name, value in old.items()
+            )
+        if isinstance(old, list) and isinstance(new, list):
+            return len(old) != len(new) or any(map(self._weather_changed, old, new))
+        if key in WEATHER_STEPS and None not in (old, new):
+            return abs(old - new) >= WEATHER_STEPS[key]
+        return old != new
 
     def _trim(self, cache):
         while len(cache) > 4:  # enough for several calendars in a playlist
@@ -242,35 +277,98 @@ class CustomCalendar(BasePlugin):
         if not lat or not lon:
             return None
         try:
-            resp = requests.get(OPEN_METEO_URL.format(lat=lat, lon=lon), timeout=15)
+            resp = requests.get(OPEN_METEO_URL.format(
+                lat=lat, lon=lon, timezone=quote(str(now.tzinfo), safe="/"),
+            ), timeout=15)
             resp.raise_for_status()
             data = resp.json()
             current = data.get("current", {})
             weather_code = current.get("weather_code", 0)
             is_day = current.get("is_day", 1)
             icon_name = self._weather_code_to_icon(weather_code, is_day)
-            icon_path = os.path.join(resolve_path("plugins"), "weather", "icons", f"{icon_name}.png")
 
-            hourly = data.get("hourly", {})
-            times = hourly.get("time", [])
-            probs = hourly.get("precipitation_probability", [])
-            rain_hours = []
-            for t, p in zip(times, probs):
-                hour = int(t.split("T")[1].split(":")[0])
-                if hour >= now.hour and len(rain_hours) < 8:
-                    rain_hours.append({"label": self._fmt_hour(hour), "pct": p or 0})
+            hours = self._upcoming_hours(data.get("hourly", {}), now)
+            condition = WMO_DESCRIPTIONS.get(weather_code, "")
+            forecast = self._daily_forecast(data.get("daily", {}), now.date())
+            today = forecast[0] or {}
 
             return {
                 "temp_f": round(current.get("temperature_2m", 0)),
                 "feels_like_f": round(current.get("apparent_temperature", 0)),
                 "humidity": round(current.get("relative_humidity_2m", 0)),
-                "condition_text": WMO_DESCRIPTIONS.get(weather_code, ""),
-                "icon_path": icon_path,
-                "rain_hours": rain_hours,
+                "condition_text": condition,
+                "icon_path": self._icon_path(icon_name),
+                "rain_hours": [
+                    {"label": hour["label"], "pct": hour["pct"]} for hour in hours[:8]
+                ],
+                "summary": self._summarize(weather_code, hours[1:]) or condition,
+                "high_f": today.get("high_f"),
+                "low_f": today.get("low_f"),
+                # every other hour, starting with the next one
+                "next_hours": [
+                    {
+                        "label": hour["label"],
+                        "hour_f": hour["temp_f"],
+                        "icon_path": self._icon_path(self._simple_icon(hour["code"], hour["is_day"])),
+                    }
+                    for hour in hours[1:9:2]
+                ],
+                "forecast": forecast,
             }
         except Exception as e:
             logger.error(f"OpenMeteo weather request failed: {describe_failure(e)}")
             return None
+
+    def _icon_path(self, name):
+        return os.path.join(resolve_path("plugins"), "weather", "icons", f"{name}.png")
+
+    def _upcoming_hours(self, hourly, now):
+        """The hours from the current one on, leaving out any without a reading."""
+        this_hour = now.replace(minute=0, second=0, microsecond=0, tzinfo=None)
+        columns = ("time", "precipitation_probability", "temperature_2m", "weather_code", "is_day")
+        hours = []
+        for time_text, pct, temp, code, is_day in zip(*(hourly.get(name, []) for name in columns)):
+            moment = datetime.fromisoformat(time_text)
+            if moment >= this_hour and temp is not None and code is not None:
+                hours.append({
+                    "label": self._fmt_hour(moment.hour), "pct": pct or 0,
+                    "temp_f": round(temp), "code": code, "is_day": is_day,
+                })
+        return hours
+
+    def _daily_forecast(self, daily, today):
+        """One entry per calendar column, None for a day without a forecast."""
+        columns = ("time", "weather_code", "temperature_2m_max", "temperature_2m_min")
+        by_date = {
+            day: {"icon_path": self._icon_path(self._simple_icon(code, 1)),
+                  "high_f": round(high), "low_f": round(low)}
+            for day, code, high, low in zip(*(daily.get(name, []) for name in columns))
+            if None not in (code, high, low)
+        }
+        return [by_date.get((today + timedelta(days=i)).isoformat()) for i in range(5)]
+
+    def _summarize(self, code, later):
+        """Say when rain or snow stops or starts. None if it stays dry for 12 hours."""
+        falling = precipitation(code)
+        if falling:
+            for hour in later[:24]:
+                if not precipitation(hour["code"]):
+                    return f"{falling} until {hour['label']}"
+            return f"{falling} all day"
+        for hour in later[:12]:
+            if precipitation(hour["code"]):
+                return f"{precipitation(hour['code'])} from {hour['label']}"
+        return None
+
+    def _simple_icon(self, code, is_day):
+        """An icon for a forecast, which would redraw the screen too often if it
+        told light rain from rain."""
+        falling = precipitation(code)
+        if falling:
+            return {"Rain": "53d", "Snow": "13d", "Storms": "11d"}[falling]
+        if code in (45, 48):
+            return "50d"
+        return self._weather_code_to_icon(0 if code == 1 else code, is_day)
 
     def _fmt_hour(self, hour):
         if hour == 0:    return "12am"

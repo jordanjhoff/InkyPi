@@ -384,3 +384,108 @@ def test_line_stays_visible_on_a_red_event(plugin):
     white = np.flatnonzero((column == 255).all(axis=1))
     line = [y for y in white if 860 < y < 890]
     assert len(line) == 4 and line[2] - line[1] == 4  # two edges around a 3 pixel line
+
+
+def forecast_reply(current=61, hourly=lambda hour: 61, pct=60):
+    """An Open-Meteo reply starting at midnight on NOW's date."""
+    midnight = NOW.replace(hour=0, tzinfo=None)
+    hours = range(120)
+    return {
+        "current": {"temperature_2m": 49.4, "apparent_temperature": 39, "weather_code": current,
+                    "is_day": 0, "relative_humidity_2m": 80},
+        "hourly": {
+            "time": [(midnight + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in hours],
+            "precipitation_probability": [pct] * 120, "temperature_2m": [float(h) for h in hours],
+            "weather_code": [hourly(h) for h in hours], "is_day": [1] * 120,
+        },
+        "daily": {
+            "time": [(midnight + timedelta(days=d)).strftime("%Y-%m-%d") for d in range(5)],
+            "weather_code": [61, 3, 0, 75, None], "temperature_2m_max": [52, 48, 45, 34, None],
+            "temperature_2m_min": [41, 36, 33, 27, None],
+        },
+    }
+
+
+def serve_weather(monkeypatch, reply):
+    asked = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return reply
+
+    monkeypatch.setattr(requests, "get", lambda url, **k: asked.append(url) or Response())
+    return asked
+
+
+PLACE = {"latitude": "40", "longitude": "-100"}
+
+
+def test_weather_uses_local_hours_and_days(plugin, monkeypatch):
+    asked = serve_weather(monkeypatch, forecast_reply())
+    weather = plugin.fetch_weather(PLACE, NOW)
+    assert "timezone=America/New_York" in asked[0]
+    assert [h["label"] for h in weather["rain_hours"]] == ["5pm", "6pm", "7pm", "8pm", "9pm", "10pm", "11pm", "12am"]
+    assert [(h["label"], h["hour_f"]) for h in weather["next_hours"]] == [("6pm", 18), ("8pm", 20), ("10pm", 22), ("12am", 24)]
+    assert [day and day["high_f"] for day in weather["forecast"]] == [52, 48, 45, 34, None]
+    assert (weather["high_f"], weather["low_f"]) == (52, 41)
+    for icon in [weather["icon_path"]] + [d["icon_path"] for d in weather["forecast"] if d]:
+        assert Path(icon).exists()
+
+
+@pytest.mark.parametrize("current,hourly,text", [
+    (61, lambda h: 61 if h < 22 else 3, "Rain until 10pm"),
+    (75, lambda h: 73, "Snow all day"),
+    (3, lambda h: 95 if h >= 20 else 3, "Storms from 8pm"),
+    (3, lambda h: 61 if h >= 40 else 3, "Overcast"),  # too far off to mention
+    (0, lambda h: 61 if h < 17 else 0, "Clear sky"),  # already over
+])
+def test_sentence_says_when_rain_starts_or_stops(plugin, monkeypatch, current, hourly, text):
+    serve_weather(monkeypatch, forecast_reply(current, hourly))
+    assert plugin.fetch_weather(PLACE, NOW)["summary"] == text
+
+
+@pytest.mark.parametrize("layout", ["classic", "sentence", "rain", "compact", "hours", "nonsense", None])
+@pytest.mark.parametrize("dark", [None, "true"])
+@pytest.mark.parametrize("pct,current", [(60, 61), (0, 99)])
+def test_every_weather_layout_draws(plugin, monkeypatch, layout, dark, pct, current):
+    serve_weather(monkeypatch, forecast_reply(current, pct=pct))
+    monkeypatch.setattr(plugin, "render_image", lambda *a, **k: pytest.fail("fell back to Chromium"))
+    settings = {**PLACE, "catMode": "none", "weatherLayout": layout, "darkMode": dark}
+
+    def draw(**extra):
+        return np.array(plugin.generate_image({**settings, **extra}, Device()))
+
+    plain, forecast = draw(), draw(showForecast="true")
+    paper = plain[2, 2]
+    assert (plain[190:300, 30:650] != paper).any()  # weather is there
+    assert (plain[:, 659:673] == paper).all()  # and stays clear of the dividing line
+    # the forecast changes only the calendar, and the last hour still fits
+    assert (plain[:, :674] == forecast[:, :674]).all()
+    assert (plain[:, 674:] != forecast[:, 674:]).any()
+    assert (forecast[1179, 750:1560] != paper).any()
+
+
+def test_only_visible_weather_changes_redraw(plugin, monkeypatch):
+    seen = []
+    monkeypatch.setattr(plugin, "draw", lambda size, data, settings: seen.append(data["weather"]))
+
+    def refresh(layout, forecast, reply):
+        serve_weather(monkeypatch, reply)
+        plugin.generate_image({**PLACE, "weatherLayout": layout, "showForecast": forecast}, Device())
+        return seen[-1]
+
+    before, humid, colder = forecast_reply(), forecast_reply(), forecast_reply()
+    humid["current"]["relative_humidity_2m"] = 20
+    colder["daily"]["temperature_2m_max"][3] = 25
+    slightly = forecast_reply()
+    slightly["daily"]["temperature_2m_max"][3] = 35
+
+    shown = refresh("compact", None, before)
+    assert refresh("compact", None, humid) == refresh("compact", None, colder) == shown
+    assert refresh("classic", None, before) != refresh("classic", None, humid)
+    shown = refresh("compact", "true", before)
+    assert refresh("compact", "true", slightly) == shown
+    assert refresh("compact", "true", colder) != shown

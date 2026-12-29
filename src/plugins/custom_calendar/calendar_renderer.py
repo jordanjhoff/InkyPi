@@ -439,20 +439,47 @@ def _draw_rain_chart(image, weather, left, right, y, vw, em, color, dark):
     small.draw(image, right - small.width(feels), y + title.baseline - small.baseline, feels, color)
     y += title.line_height + 6
 
-    hours = weather["rain_hours"]
+    return _draw_rain_bars(image, weather["rain_hours"], left, right, y, 5 * vw, em, color, dark)
+
+
+def _draw_rain_bars(image, hours, left, right, y, height, em, color, dark):
+    """The chance of rain for each hour, or a line of text if it stays dry."""
     if not any(hour["pct"] >= 10 for hour in hours):
+        small = TextStyle(1.0 * em)
         small.draw(image, left, y, f"No rain in the next {len(hours)} hours" if hours else "", color)
         return y + small.line_height + 4
     label = TextStyle(0.8 * em)
     width = (right - left) / len(hours)
-    base = y + 5 * vw
+    base = y + height
     for i, hour in enumerate(hours):
         x = left + i * width
         # the panel's blue is too dark to see on a black page
-        _fill(image, x + 4, base - 5 * vw * hour["pct"] / 100, x + width - 4, base, color if dark else TODAY_BLUE)
+        bar = color if dark else TODAY_BLUE
+        _fill(image, x + 4, base - height * hour["pct"] / 100, x + width - 4, base, bar)
         label.draw(image, x + (width - label.width(hour["label"])) / 2, base + 1, hour["label"], color)
     _fill(image, left, base, right, base + 1, color)
     return base + 1 + label.line_height + 4
+
+
+def _draw_classic_rain(image, weather, left, right, y, vw, em, color, dark):
+    """The classic layout with a caption under each half, above a small rain chart."""
+    temp = TextStyle(14 * vw, bold=True, line_height=1.0)
+    unit = TextStyle(14 * vw * 0.3)
+    x = temp.draw(image, left, y, str(weather["temp_f"]), color)
+    x = unit.draw(image, x, y + temp.baseline - unit.baseline, "°F", color) + 0.5 * vw
+
+    size = 11 * vw
+    middle = (x + right) / 2
+    _draw_icon(image, weather["icon_path"], middle - size / 2, y + (temp.line_height - size) / 2, size, dark)
+    y += temp.line_height
+
+    caption = TextStyle(1.15 * em, line_height=1.25)
+    caption.draw(image, left, y, f"Feels like {weather['feels_like_f']}°", color)
+    lines = caption.wrap(weather["condition_text"], right - x)
+    for i, line in enumerate(lines):
+        caption.draw(image, middle - caption.width(line) / 2, y + i * caption.line_height, line, color)
+    y += max(len(lines), 1) * caption.line_height + 12
+    return _draw_rain_bars(image, weather["rain_hours"], left, right, y, 3.5 * vw, em, color, dark)
 
 
 def _draw_compact(image, weather, left, right, y, vw, em, color, dark):
@@ -592,6 +619,7 @@ def _draw_graph(image, weather, left, right, y, vw, em, color, dark):
 
 # "classic" is _draw_weather
 WEATHER_LAYOUTS = {
+    "classic_rain": _draw_classic_rain,
     "sentence": _draw_sentence,
     "rain": _draw_rain_chart,
     "compact": _draw_compact,
@@ -854,9 +882,15 @@ def _draw_timed(image, event, data, column, em, outline):
             y = (y0 + y1 - title_style.line_height) / 2
             title_style.draw(tile, x - dx, y - dy, title, text_color)
             return
-        for line in title_style.wrap(event["title"], x1 - x0 - 2 * (1 + pad_x)):
-            if y - dy >= tile.height:
-                return
+        text_w = x1 - x0 - 2 * (1 + pad_x)
+        lines = title_style.wrap(event["title"], text_w)
+        room = max(1, int((y1 - y0) / title_style.line_height))
+        if len(lines) > room:
+            # end with "…" rather than cut a line in half
+            lines[room - 1:] = [title_style.ellipsize(" ".join(lines[room - 1:]), text_w)]
+        # give up the padding before giving up a line
+        y = min(y, (y0 + y1 - len(lines) * title_style.line_height) / 2)
+        for line in lines:
             title_style.draw(tile, x - dx, y - dy, line, text_color)
             y += title_style.line_height
         if show_time:

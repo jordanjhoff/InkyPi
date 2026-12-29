@@ -3,6 +3,16 @@
 {% macro icon(path) %}{% if path %}<img class="cc-w-icon{% if not dark %} {{ 'cc-w-sun' if path.endswith('01d.png') else 'cc-w-dim' }}{% endif %}" src="{{ path }}" alt="">{% endif %}{% endmacro %}
 {% macro temp_and_icon() %}<div class="cc-w-row cc-w-big"><div class="cc-w-temp">{{ weather.temp_f }}°</div>{{ icon(weather.icon_path) }}</div>{% endmacro %}
 {% macro temp_and_text(text) %}<div class="cc-w-temp">{{ weather.temp_f }}°</div><div class="cc-w-text"><b>{{ text }}</b><span>Feels like {{ weather.feels_like_f }}°</span></div>{% endmacro %}
+{% macro rain_bars(size="") %}
+      {% if weather.rain_hours | selectattr("pct", "ge", 10) | list %}
+      <div class="cc-w-chart {{ size }}">
+        {% for h in weather.rain_hours %}<div class="cc-w-bar"><i style="height:{{ h.pct }}%"></i></div>{% endfor %}
+      </div>
+      <div class="cc-w-labels">{% for h in weather.rain_hours %}<span>{{ h.label }}</span>{% endfor %}</div>
+      {% elif weather.rain_hours %}
+      <div class="cc-w-dry">No rain in the next {{ weather.rain_hours | length }} hours</div>
+      {% endif %}
+{% endmacro %}
 {% set forecast = weather.forecast if weather else none %}
 <!-- darkens the pale weather icons, which the panel would turn into sparse dots -->
 <svg width="0" height="0" style="position:absolute">
@@ -22,7 +32,14 @@
 
     {% if weather %}
     <div class="cc-weather">
-      {% if weather_layout == "sentence" %}
+      {% if weather_layout == "classic_rain" %}
+      <div class="cc-w-halves">
+        <div><div class="cc-temp">{{ weather.temp_f }}<span class="cc-temp-unit">°F</span></div>Feels like {{ weather.feels_like_f }}°</div>
+        <div>{{ icon(weather.icon_path) }}{{ weather.condition_text }}</div>
+      </div>
+      {{ rain_bars("cc-w-small") }}
+
+      {% elif weather_layout == "sentence" %}
       {{ temp_and_icon() }}
       <div class="cc-w-summary">{{ weather.summary }}</div>
       <div class="cc-w-details">Feels like {{ weather.feels_like_f }}°{% if weather.high_f is not none %} &nbsp;·&nbsp; High {{ weather.high_f }}° &nbsp;·&nbsp; Low {{ weather.low_f }}°{% endif %}</div>
@@ -30,14 +47,7 @@
       {% elif weather_layout == "rain" %}
       {{ temp_and_icon() }}
       <div class="cc-w-heading"><b>{{ weather.condition_text }}</b><span>Feels like {{ weather.feels_like_f }}°</span></div>
-      {% if weather.rain_hours | selectattr("pct", "ge", 10) | list %}
-      <div class="cc-w-chart">
-        {% for h in weather.rain_hours %}<div class="cc-w-bar"><i style="height:{{ h.pct }}%"></i></div>{% endfor %}
-      </div>
-      <div class="cc-w-labels">{% for h in weather.rain_hours %}<span>{{ h.label }}</span>{% endfor %}</div>
-      {% elif weather.rain_hours %}
-      <div class="cc-w-dry">No rain in the next {{ weather.rain_hours | length }} hours</div>
-      {% endif %}
+      {{ rain_bars() }}
 
       {% elif weather_layout == "compact" %}
       <div class="cc-w-row cc-w-compact">

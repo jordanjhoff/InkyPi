@@ -179,3 +179,12 @@ def pad_image_blur(img: Image, dimensions: tuple[int, int]) -> Image:
     img_size = img.size
     bkg.paste(img, ((dimensions[0] - img_size[0]) // 2, (dimensions[1] - img_size[1]) // 2))
     return bkg
+
+# How the six inks of an Inky Impression Spectra 6 look, at the default saturation
+SPECTRA_6 = [(0, 0, 0), (208, 209, 210), (231, 222, 35), (205, 36, 37), (30, 29, 174), (29, 173, 35)]
+
+def simulate_spectra_6(image):
+    """Reduce an image to the panel's six colors, dithered like its driver does."""
+    palette = Image.new("P", (1, 1))
+    palette.putpalette([channel for color in SPECTRA_6 for channel in color])
+    return image.convert("RGB").quantize(len(SPECTRA_6), palette=palette, dither=Image.Dither.FLOYDSTEINBERG)

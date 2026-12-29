@@ -1,5 +1,6 @@
 import sys
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from plugins.custom_calendar import calendar_renderer
+from plugins.custom_calendar import calendar_renderer, custom_calendar
 from plugins.custom_calendar.custom_calendar import CustomCalendar, apply_theme
 
 TZ = pytz.timezone("America/New_York")
@@ -453,7 +454,7 @@ def test_sentence_says_when_rain_starts_or_stops(plugin, monkeypatch, current, h
     assert plugin.fetch_weather(PLACE, NOW)["summary"] == text
 
 
-@pytest.mark.parametrize("layout", ["classic", "sentence", "rain", "compact", "hours", "beside", "range", "advice", "graph", "nonsense", None])
+@pytest.mark.parametrize("layout", ["classic", "classic_rain", "sentence", "rain", "compact", "hours", "beside", "range", "advice", "graph", "nonsense", None])
 @pytest.mark.parametrize("dark", [None, "true"])
 @pytest.mark.parametrize("pct,current", [(60, 61), (0, 99)])
 def test_every_weather_layout_draws(plugin, monkeypatch, layout, dark, pct, current):
@@ -589,3 +590,104 @@ def test_end_time_is_labelled(plugin, monkeypatch, end, label):
     calendar_renderer.render_page((1600, 1200), data, {})
     text, y = drawn[-1] if drawn[-1][0] == label else [d for d in drawn if d[0] == label][-1]
     assert text == label and 1150 < y < 1182
+
+
+def test_preview_leaves_the_real_page_alone(plugin, tmp_path, monkeypatch):
+    for name, color in (("a.png", "red"), ("b.png", "lime"), ("c.png", "blue")):
+        Image.new("RGB", (400, 300), color).save(tmp_path / name)
+    downloads = []
+    monkeypatch.setattr(plugin, "download_calendar", lambda url: downloads.append(url) or ics())
+    monkeypatch.setattr(plugin, "render_image", lambda *a, **k: pytest.fail("used Chromium"))
+    settings = {"catMode": "album", "albumPath": str(tmp_path), "calendarURLs[]": ["webcal://a/b.ics"],
+                "calendarColors[]": ["#ff0000"]}
+
+    def photo(image):
+        return image.getpixel((200, 1000))
+
+    first = plugin.generate_image(settings, Device())
+    state = (tmp_path / ".album_state.json").read_text()
+    downloads.clear()
+    caches = [dict(cache) for cache in (custom_calendar._weather_cache, custom_calendar._picture_cache)]
+
+    dark = plugin.generate_preview({**settings, "darkMode": "true"}, Device())
+    other = plugin.generate_preview({**settings, "hourMarker": "outline"}, Device())
+    assert photo(dark) == photo(other) == photo(first)
+    assert dark.getpixel((2, 2)) == (0, 0, 0)
+    assert len(downloads) == 1  # reused by the second preview
+    assert (tmp_path / ".album_state.json").read_text() == state
+    assert caches == [custom_calendar._weather_cache, custom_calendar._picture_cache]
+
+    with pytest.raises(custom_calendar.PreviewUnavailable):
+        plugin.generate_preview({**settings, "selectedFrame": "Corner"}, Device())
+
+
+def test_preview_retries_failed_downloads(plugin, monkeypatch):
+    replies = [None, ics()]
+    monkeypatch.setattr(plugin, "download_calendar", lambda url: replies.pop(0))
+    settings = {"catMode": "none", "calendarURLs[]": ["webcal://fails/once.ics"], "calendarColors[]": ["#ff0000"]}
+    plugin.generate_preview(settings, Device())
+    plugin.generate_preview(settings, Device())
+    assert replies == []
+
+
+def test_changing_a_color_applies_without_parsing_again(plugin, monkeypatch):
+    text = ics(event("Lunch", "28T1200", "28T1300"))
+    first = build(plugin, [("url-color", "#cd2425")], [text])
+    monkeypatch.setattr(plugin, "_parse_calendar", lambda *a: pytest.fail("parsed again"))
+    second = build(plugin, [("url-color", "#e7de23")], [text])
+    assert [d[0]["timed_events"][0][k] for d in (first, second) for k in ("color", "text_color")] == [
+        "#cd2425", "#ffffff", "#e7de23", "#000000"]
+
+
+def test_preview_route():
+    flask = pytest.importorskip("flask")
+    from blueprints import plugin as routes
+    from plugins.plugin_registry import PLUGIN_CLASSES
+
+    class Config(Device):
+        def get_plugin(self, plugin_id):
+            return {"id": plugin_id} if plugin_id in PLUGIN_CLASSES else None
+
+        def get_config(self, key, default=None):
+            return {"image_settings": {"contrast": 1.5}}.get(key) or super().get_config(key, default)
+
+    app = flask.Flask(__name__)
+    app.register_blueprint(routes.plugin_bp)
+    app.config["DEVICE_CONFIG"] = Config()
+    PLUGIN_CLASSES.update(custom_calendar=CustomCalendar({"id": "custom_calendar"}), other=object())
+    client = app.test_client()
+    form = {"plugin_id": "custom_calendar", "catMode": "none"}
+
+    normal = client.post("/preview/custom_calendar", data=form)
+    assert normal.status_code == 200 and normal.mimetype == "image/jpeg"
+    screen = client.post("/preview/custom_calendar", data={**form, "previewColors": "screen"})
+    image = Image.open(BytesIO(screen.data))
+    assert image.size == (1600, 1200) and len(image.convert("RGB").getcolors()) <= 6
+    framed = client.post("/preview/custom_calendar", data={**form, "selectedFrame": "Corner"})
+    assert framed.status_code == 400 and "previewed" in framed.json["error"]
+    assert client.post("/preview/other").status_code == client.post("/preview/missing").status_code == 404
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Check plants and aquarium", ["Check plants", "and aquarium"]),
+    ("Check plants and aquarium and the garden", ["Check plants", "and aquarium…"]),
+])
+def test_titles_are_never_cut_in_half(plugin, monkeypatch, title, expected):
+    """Even with the shorter rows of a stretched range."""
+    drawn = []
+    original = calendar_renderer.TextStyle.draw
+
+    def spy(self, image, x, y, text, color):
+        if image.size[0] < 200:  # an event's own box
+            drawn.append((text, y >= 0 and y + self.line_height <= image.height + 1))
+        return original(self, image, x, y, text, color)
+
+    monkeypatch.setattr(calendar_renderer.TextStyle, "draw", spy)
+    days = build(plugin, [("url", "#cd2425")], [ics(event(title, "28T0900", "28T1000"))])
+    forecast = [{"icon_path": None, "high_f": 50, "low_f": 40}] * 5
+    data = {**page(days), "end_hour": 24, "total_hours": 18, "hour_marker": "yellow",
+            "weather": {"temp_f": 49, "feels_like_f": 39, "condition_text": "Rain", "icon_path": None,
+                        "rain_hours": [], "forecast": forecast}, "weather_layout": "rain"}
+    calendar_renderer.render_page((1600, 1200), data, {})
+    titles = [d for d in drawn if d[0] != "5pm"]
+    assert [text for text, _ in titles] == expected and all(fits for _, fits in titles)

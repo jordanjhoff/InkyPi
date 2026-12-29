@@ -357,6 +357,13 @@ html, body { height: 100%; overflow: hidden; }
 .cc-w-text b { display: block; font-size: 1.3em; font-weight: 700; line-height: 1.2; }
 .cc-w-text span { display: block; font-size: 1.05em; }
 
+/* A2 */
+.cc-w-halves { display: flex; line-height: 1.25; margin-bottom: 12px; }
+.cc-w-halves > div { font-size: 1.15em; }
+.cc-w-halves > div:last-child { flex: 1; margin-left: 0.5vw; text-align: center; }
+.cc-w-halves .cc-w-icon { display: block; width: 11vw; height: 11vw; margin: 1.5vw auto; }
+.cc-w-chart.cc-w-small { height: 3.5vw; }
+
 /* B */
 .cc-w-summary { font-size: 1.5em; font-weight: 700; }
 .cc-w-details { font-size: 1.05em; margin-bottom: 4px; }

@@ -1,6 +1,27 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
+<style>
+  /* stays in view while scrolling through the options */
+  #preview { position: sticky; top: 0; z-index: 5; background: var(--bg-secondary); padding: 6px 0; text-align: center; }
+  #previewImage { display: block; max-width: 100%; max-height: 45vh; margin: 0 auto 6px; border: 1px solid var(--border-color); cursor: zoom-in; }
+  #previewImage:not([src]) { visibility: hidden; height: 30vh; }
+  #preview.busy #previewImage { opacity: 0.5; }
+  #preview .previewBar { display: flex; align-items: center; justify-content: center; gap: 1rem; flex-wrap: wrap; color: var(--text-primary); }
+  #previewStatus { min-width: 9em; text-align: left; }
+</style>
+<div id="preview">
+  <img id="previewImage" alt="Preview of the calendar" title="Open full size">
+  <div class="previewBar">
+    <!-- no name, so it isn't saved with the settings -->
+    <select id="previewColors" class="form-input" aria-label="Preview colors">
+      <option value="normal">Normal colors</option>
+      <option value="screen">Screen colors</option>
+    </select>
+    <span id="previewStatus" role="status"></span>
+  </div>
+</div>
+
 <div class="form-group">
   <label class="form-label">Time Window</label>
   <div class="form-group">
@@ -92,15 +113,16 @@
   <div class="form-group">
     <span>Layout </span>
     <select name="weatherLayout" id="weatherLayout" class="form-input">
-      <option value="classic">A: Classic</option>
-      <option value="sentence">B: One sentence</option>
-      <option value="rain">C: Rain chart</option>
-      <option value="compact">D: Compact</option>
-      <option value="hours">E: Next few hours</option>
-      <option value="beside">F: Beside the date</option>
-      <option value="range">G: Low to high bar</option>
-      <option value="advice">H: Advice</option>
-      <option value="graph">I: Temperature and rain graph</option>
+      <option value="classic">Classic</option>
+      <option value="classic_rain">Classic with rain chart</option>
+      <option value="sentence">One sentence</option>
+      <option value="rain">Rain chart</option>
+      <option value="compact">Compact</option>
+      <option value="hours">Next few hours</option>
+      <option value="beside">Beside the date</option>
+      <option value="range">Low to high bar</option>
+      <option value="advice">Advice</option>
+      <option value="graph">Temperature and rain graph</option>
     </select>
   </div>
   <div class="form-group">
@@ -256,4 +278,62 @@
 
     calendars.forEach(({ url, color }) => addCalendarInput(url, color));
   });
+</script>
+
+<script>
+  // Redraws the preview after each change, one request at a time: InkyPi handles
+  // web requests one by one, so queued previews would hold up everything else.
+  (function () {
+    const box = document.getElementById('preview');
+    const picture = document.getElementById('previewImage');
+    const status = document.getElementById('previewStatus');
+    const colors = document.getElementById('previewColors');
+    let timer = null, running = false, again = false, last = null;
+
+    async function draw() {
+      if (running) { again = true; return; }
+      const data = new FormData(document.getElementById('settingsForm'));
+      for (const [key, value] of [...data.entries()]) {
+        if (value instanceof File) data.delete(key);
+      }
+      data.set('previewColors', colors.value);
+      const wanted = JSON.stringify([...data.entries()]);
+      if (wanted === last) return;
+
+      running = true;
+      box.classList.add('busy');
+      status.textContent = 'Updating…';
+      try {
+        const response = await fetch("{{ url_for('plugin.preview', plugin_id=plugin.id) }}", { method: 'POST', body: data });
+        if (!response.ok) throw new Error((await response.json()).error);
+        const old = picture.src;
+        picture.src = URL.createObjectURL(await response.blob());
+        if (old) URL.revokeObjectURL(old);
+        last = wanted;
+        status.textContent = '';
+      } catch (error) {
+        last = null;
+        status.textContent = error.message || "The preview couldn't be drawn.";
+      }
+      running = false;
+      box.classList.remove('busy');
+      if (again) { again = false; draw(); }
+    }
+
+    function changed() {
+      clearTimeout(timer);
+      timer = setTimeout(draw, 400);
+    }
+
+    window.addEventListener('load', () => {
+      document.getElementById('settingsForm').addEventListener('change', changed);
+      // these change the form without a change event
+      document.getElementById('settingsForm').addEventListener('click', event => {
+        if (event.target.closest('.image-option, .remove-btn, #addCalendarBtn')) changed();
+      });
+      document.getElementById('closeMap').addEventListener('click', changed);
+      draw();
+    });
+    picture.addEventListener('click', () => picture.src && window.open(picture.src));
+  })();
 </script>

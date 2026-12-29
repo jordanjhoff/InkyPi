@@ -1,7 +1,9 @@
-from flask import Blueprint, request, jsonify, current_app, render_template, send_from_directory
+from flask import Blueprint, request, jsonify, current_app, render_template, send_file, send_from_directory
 from plugins.plugin_registry import get_plugin_instance
 from utils.app_utils import resolve_path, handle_request_files, parse_form
+from utils.image_utils import apply_image_enhancement, simulate_spectra_6
 from refresh_task import ManualRefresh, PlaylistRefresh
+import io
 import json
 import os
 import logging
@@ -225,6 +227,44 @@ def display_plugin_instance():
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
     return jsonify({"success": True, "message": "Display updated"}), 200
+
+@plugin_bp.route('/preview/<plugin_id>', methods=['POST'])
+def preview(plugin_id):
+    """Return the image the submitted settings would give, without saving or displaying it.
+
+    Only for plugins with a generate_preview method.
+    """
+    device_config = current_app.config['DEVICE_CONFIG']
+    plugin_config = device_config.get_plugin(plugin_id)
+    try:
+        plugin = get_plugin_instance(plugin_config) if plugin_config else None
+    except ValueError:
+        plugin = None
+    if not hasattr(plugin, "generate_preview"):
+        return jsonify({"error": "This plugin has no preview."}), 404
+
+    settings = parse_form(request.form)
+    settings.pop("plugin_id", None)
+    screen_colors = settings.pop("previewColors", None) == "screen"
+    try:
+        image = plugin.generate_preview(settings, device_config)
+        output = io.BytesIO()
+        if screen_colors:
+            # the same adjustments the display makes
+            image = apply_image_enhancement(image, device_config.get_config("image_settings") or {})
+            simulate_spectra_6(image).save(output, "PNG", compress_level=1)
+        else:
+            image.convert("RGB").save(output, "JPEG", quality=88)
+    except Exception as e:
+        if type(e).__name__ == "PreviewUnavailable":
+            return jsonify({"error": str(e)}), 400
+        logger.exception("Could not draw the preview")
+        return jsonify({"error": "The preview couldn't be drawn."}), 500
+
+    output.seek(0)
+    response = send_file(output, mimetype="image/png" if screen_colors else "image/jpeg")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 @plugin_bp.route('/update_now', methods=['POST'])
 def update_now():

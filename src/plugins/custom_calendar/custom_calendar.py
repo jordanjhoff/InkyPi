@@ -7,6 +7,7 @@ import base64
 import hashlib
 import random
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date
@@ -28,6 +29,10 @@ _weather_cache = {}  # {fingerprint of the page without weather: weather shown}
 _picture_cache = {}  # {page fingerprint: picture}, most recent last
 _last_rows = {}  # {sprite sheet path: row last shown}, to avoid repeats
 _sprite_cache = {}  # {filepath: [(col, row), ...]}
+_preview_cache = {}  # {what: (when it was fetched, value)}
+_draw_lock = threading.Lock()  # a preview and a refresh share the loaded fonts
+
+PREVIEW_CACHE_SECONDS = 600
 
 logger = logging.getLogger(__name__)
 
@@ -71,12 +76,17 @@ def site_name(url):
         return "unknown site"
 
 
+class PreviewUnavailable(Exception):
+    """The settings can't be previewed. The message is shown to the user."""
+
+
 HOUR_MARKERS = ("yellow", "line", "outline")
 
 # What each weather layout shows. The rest is dropped, so that a change nobody
 # can see doesn't redraw the screen. The first layout is the default.
 WEATHER_LAYOUTS = {
     "classic": ("temp_f", "feels_like_f", "humidity", "condition_text", "icon_path", "rain_hours"),
+    "classic_rain": ("temp_f", "feels_like_f", "condition_text", "icon_path", "rain_hours"),
     "sentence": ("temp_f", "feels_like_f", "high_f", "low_f", "summary", "icon_path"),
     "rain": ("temp_f", "feels_like_f", "condition_text", "icon_path", "rain_hours"),
     "compact": ("temp_f", "feels_like_f", "summary", "icon_path"),
@@ -118,35 +128,87 @@ class CustomCalendar(BasePlugin):
         return template_params
 
     def generate_image(self, settings, device_config):
-        settings = apply_theme(settings)
-        dimensions = device_config.get_resolution()
-        if device_config.get_config("orientation") == "vertical":
-            dimensions = dimensions[::-1]
-
-        timezone = device_config.get_config("timezone", default="America/New_York")
-        tz = pytz.timezone(timezone)
-        now = datetime.now(tz)
+        settings, dimensions, tz, now = self._setup(settings, device_config)
 
         started = time.monotonic()
-        urls_and_colors = self.get_calendars(settings)
-        bold_events = settings.get("boldEvents") != "false"  # on unless switched off
-        if bold_events:
-            ink = settings.get("textColor") or "#000000"
-            urls_and_colors = [
-                (url, calendar_renderer.solid_color(color, ink)) for url, color in urls_and_colors
-            ]
+        urls = [url for url, _ in self.get_calendars(settings)]
         # The downloads mostly wait on the network, so run them side by side.
         with ThreadPoolExecutor(max_workers=4) as pool:
             weather_job = pool.submit(self.fetch_weather, settings, now)
-            calendar_jobs = [pool.submit(self.download_calendar, url) for url, _ in urls_and_colors]
+            calendar_jobs = [pool.submit(self.download_calendar, url) for url in urls]
             weather = weather_job.result()
             calendar_texts = [job.result() for job in calendar_jobs]
         downloaded = time.monotonic()
 
-        days = self.build_days(urls_and_colors, calendar_texts, now, tz)
+        template_params = self._page_data(settings, now, tz, weather, calendar_texts)
+        template_params["weather"] = self.steady_weather(template_params)
+        parsed = time.monotonic()
+
+        image = self.draw(dimensions, template_params, settings)
+        logger.info(
+            "Calendar timings: downloads %.1fs, events %.1fs, drawing %.1fs",
+            downloaded - started, parsed - downloaded, time.monotonic() - parsed,
+        )
+        return image
+
+    def generate_preview(self, settings, device_config):
+        """Draw the page for the settings form, without affecting the next refresh.
+
+        Downloads and the picture are kept for a while, so that trying out
+        options is quick. The album stays on the photo it last showed.
+        """
+        settings, dimensions, tz, now = self._setup(settings, device_config)
+        if not calendar_renderer.supports(settings):
+            raise PreviewUnavailable("Frames and background images can't be previewed.")
+
+        for key in [k for k, (when, _) in _preview_cache.items()
+                    if time.monotonic() - when > PREVIEW_CACHE_SECONDS]:
+            _preview_cache.pop(key, None)
+
+        def remember(key, fetch, *args):
+            if key not in _preview_cache:
+                value = fetch(*args)
+                if value is None:  # failed, so try again next time
+                    return None
+                _preview_cache[key] = (time.monotonic(), value)
+            return _preview_cache[key][1]
+
+        place = settings.get("latitude"), settings.get("longitude")
+        hour = now.strftime("%Y-%m-%d %H")
+        urls = [url for url, _ in self.get_calendars(settings)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            weather_job = pool.submit(remember, ("weather", place, hour), self.fetch_weather, settings, now)
+            jobs = [
+                pool.submit(remember, ("calendar", url, hour), self._download_nearby, url, now, tz)
+                for url in urls
+            ]
+            weather = weather_job.result()
+            calendar_texts = [job.result() for job in jobs]
+
+        data = self._page_data(settings, now, tz, weather, calendar_texts)
+        choice = tuple(settings.get(key) for key in ("catMode", "catColor", "albumPath"))
+        has_picture = settings.get("catMode", "sprite") != "none"
+        picture = remember(("picture", choice), self.get_cat_image, settings, True) if has_picture else None
+        return self._draw_directly(dimensions, data, settings, has_picture, lambda image: picture)
+
+    def _setup(self, settings, device_config):
+        dimensions = device_config.get_resolution()
+        if device_config.get_config("orientation") == "vertical":
+            dimensions = dimensions[::-1]
+        tz = pytz.timezone(device_config.get_config("timezone", default="America/New_York"))
+        return apply_theme(settings), dimensions, tz, datetime.now(tz)
+
+    def _page_data(self, settings, now, tz, weather, calendar_texts):
+        """Everything the page shows, except the picture."""
+        calendars = self.get_calendars(settings)
+        bold_events = settings.get("boldEvents") != "false"  # on unless switched off
+        if bold_events:
+            ink = settings.get("textColor") or "#000000"
+            calendars = [(url, calendar_renderer.solid_color(color, ink)) for url, color in calendars]
+
+        days = self.build_days(calendars, calendar_texts, now, tz)
         start_hour, end_hour = self.visible_hours(settings, now, days)
         self.layout_days(days, start_hour, end_hour)
-        parsed = time.monotonic()
 
         marker = settings.get("hourMarker")
         if marker not in HOUR_MARKERS:
@@ -161,7 +223,7 @@ class CustomCalendar(BasePlugin):
                 shown += ("forecast",)
             weather = {key: weather[key] for key in shown}
 
-        template_params = {
+        return {
             "day_name": now.strftime("%A"),
             "full_date": now.strftime("%B %-d, %Y"),
             "weather": weather,
@@ -182,26 +244,15 @@ class CustomCalendar(BasePlugin):
             "plugin_settings": settings,
         }
 
-        template_params["weather"] = self.steady_weather(template_params)
-
-        image = self.draw(dimensions, template_params, settings)
-        logger.info(
-            "Calendar timings: downloads %.1fs, events %.1fs, drawing %.1fs",
-            downloaded - started, parsed - downloaded, time.monotonic() - parsed,
-        )
-        return image
-
     def draw(self, dimensions, template_params, settings):
         """Draw with Pillow, or with Chromium for the cases that can't handle."""
         if calendar_renderer.supports(settings):
             try:
                 has_picture = settings.get("catMode", "sprite") != "none"
-                image, box = calendar_renderer.render_page(dimensions, template_params, settings, has_picture)
-                picture = self.get_picture(settings, image.tobytes()) if has_picture else None
-                if picture:
-                    is_photo = settings.get("catMode") == "album"
-                    calendar_renderer.draw_picture(image, picture, box, 0.25 if is_photo else 0)
-                return image
+                return self._draw_directly(
+                    dimensions, template_params, settings, has_picture,
+                    lambda image: self.get_picture(settings, image.tobytes()),
+                )
             except Exception:
                 logger.exception("Direct drawing failed, falling back to Chromium")
 
@@ -210,6 +261,15 @@ class CustomCalendar(BasePlugin):
         image = self.render_image(dimensions, "custom_calendar.html", "custom_calendar.css", template_params)
         if not image:
             raise RuntimeError("Failed to render custom calendar.")
+        return image
+
+    def _draw_directly(self, dimensions, data, settings, has_picture, choose_picture):
+        with _draw_lock:
+            image, box = calendar_renderer.render_page(dimensions, data, settings, has_picture)
+            picture = choose_picture(image) if has_picture else None
+            if picture:
+                is_photo = settings.get("catMode") == "album"
+                calendar_renderer.draw_picture(image, picture, box, 0.25 if is_photo else 0)
         return image
 
     def steady_weather(self, template_params):
@@ -624,27 +684,27 @@ class CustomCalendar(BasePlugin):
                 text = self._drop_distant_events(text, start_dt, end_dt)
                 # Feeds restamp every event on each download; ignore that when
                 # checking whether anything really changed.
-                content = self._STAMP_RE.sub("", text) + f"{start_dt}{end_dt}{color}"
+                content = self._STAMP_RE.sub("", text) + f"{start_dt}{end_dt}"
                 fingerprint = hashlib.sha256(content.encode()).digest()
                 cached = _events_cache.get(url)
                 if not cached or cached[0] != fingerprint:
-                    cached = (fingerprint, self._parse_calendar(text, tz, color, start_dt, end_dt))
+                    cached = (fingerprint, self._parse_calendar(text, tz, start_dt, end_dt))
                     _events_cache[url] = cached
-                events.extend(cached[1])
+                colors = {"color": color, "text_color": self.get_contrast_color(color)}
+                events.extend({**event, **colors} for event in cached[1])
             except Exception as e:
                 logger.error(f"Failed to parse calendar from {site_name(url)}: {describe_failure(e)}")
         return events
 
-    def _parse_calendar(self, text, tz, color, start_dt, end_dt):
+    def _parse_calendar(self, text, tz, start_dt, end_dt):
         cal = icalendar.Calendar.from_ical(text)
-        text_color = self.get_contrast_color(color)
         parsed = (
-            self.parse_event(ev, tz, color, text_color)
+            self.parse_event(ev, tz)
             for ev in recurring_ical_events.of(cal).between(start_dt, end_dt)
         )
         return [ev for ev in parsed if ev]
 
-    def parse_event(self, event, tz, color, text_color):
+    def parse_event(self, event, tz):
         try:
             title = str(event.get("summary", "Untitled"))
             dtstart = event.decoded("dtstart")
@@ -662,8 +722,6 @@ class CustomCalendar(BasePlugin):
                     "end_iso": end_iso,
                     "start_date": None,
                     "end_date": None,
-                    "color": color,
-                    "text_color": text_color,
                 }
             else:
                 end_date = None
@@ -677,8 +735,6 @@ class CustomCalendar(BasePlugin):
                     "end_iso": None,
                     "start_date": dtstart.isoformat(),
                     "end_date": end_date,
-                    "color": color,
-                    "text_color": text_color,
                 }
         except Exception as e:
             logger.warning(f"Failed to parse event: {describe_failure(e)}")
@@ -695,6 +751,13 @@ class CustomCalendar(BasePlugin):
         except Exception as e:
             logger.error(f"Failed to fetch calendar from {site_name(url)}: {describe_failure(e)}")
             return None
+
+    def _download_nearby(self, url, now, tz):
+        """The calendar's ICS text around the visible days, which is all a preview
+        needs. The full text can be too large to hold on to."""
+        text = self.download_calendar(url)
+        today = tz.localize(datetime(now.year, now.month, now.day))
+        return text and self._drop_distant_events(text, today, today + timedelta(days=5))
 
     _EVENT_RE = re.compile(r"^BEGIN:VEVENT\r?\n.*?^END:VEVENT[ \t]*(?:\r?\n|\Z)", re.S | re.M)
     _UNUSUAL_RE = re.compile(r"^(?:RDATE|DURATION)[;:]|RANGE=", re.M)
@@ -815,7 +878,8 @@ class CustomCalendar(BasePlugin):
 
     _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
 
-    def _get_album_image(self, folder):
+    def _get_album_image(self, folder, stay=False):
+        """The album's next photo, or with `stay` the one it showed last."""
         images = sorted(
             f for f in os.listdir(folder)
             if os.path.splitext(f)[1].lower() in self._IMAGE_EXTS
@@ -830,16 +894,19 @@ class CustomCalendar(BasePlugin):
                     index = json.load(f).get("index", 0)
             except Exception:
                 pass
+        if stay:
+            index -= os.path.exists(state_path)  # the file holds the next one
         index = index % len(images)
-        with open(state_path, "w") as f:
-            json.dump({"index": (index + 1) % len(images)}, f)
+        if not stay:
+            with open(state_path, "w") as f:
+                json.dump({"index": (index + 1) % len(images)}, f)
         with Image.open(os.path.join(folder, images[index])) as img:
             # the panel is far smaller than a photo, so don't hold on to full size
             img.thumbnail((1000, 1000))
             # cameras store the sensor's view plus a note on how to turn it
             return ImageOps.exif_transpose(img).convert("RGBA")
 
-    def get_cat_image(self, settings):
+    def get_cat_image(self, settings, stay=False):
         asset_dir = os.path.join(os.path.dirname(__file__), "assets")
         cat_mode  = settings.get("catMode", "sprite")
         room_path = os.path.join(asset_dir, "cat_room.png")
@@ -849,7 +916,7 @@ class CustomCalendar(BasePlugin):
                 folder = settings.get("albumPath", "").strip()
                 if not folder or not os.path.isdir(folder):
                     return None
-                return self._get_album_image(folder)
+                return self._get_album_image(folder, stay)
             elif cat_mode == "room" and os.path.exists(room_path):
                 room = Image.open(room_path).convert("RGBA")
                 room = self._remove_background(room)

@@ -27,8 +27,14 @@ def ics(*events):
     return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\n{body}END:VCALENDAR\r\n"
 
 
+def build(plugin, calendars, texts):
+    days = plugin.build_days(calendars, texts, NOW, TZ)
+    plugin.layout_days(days, 6, 22)
+    return days
+
+
 def titles(plugin, text):
-    days = plugin.build_days([("url", "#b51a00")], [text], NOW, TZ, 16)
+    days = build(plugin, [("url", "#b51a00")], [text])
     return [[e["title"] for e in d["all_day_events"] + d["timed_events"]] for d in days]
 
 
@@ -84,7 +90,7 @@ def test_unchanged_calendar_is_not_parsed_again(plugin, monkeypatch):
 
 def test_failed_download_does_not_hide_other_calendars(plugin):
     text = ics("SUMMARY:Today\r\nDTSTART:20261228T140000Z\r\nDTEND:20261228T150000Z")
-    days = plugin.build_days([("a", "#ff0000"), ("b", "#0000ff")], [None, text], NOW, TZ, 16)
+    days = build(plugin, [("a", "#ff0000"), ("b", "#0000ff")], [None, text])
     assert [e["title"] for e in days[0]["timed_events"]] == ["Today"]
 
 
@@ -97,7 +103,7 @@ def test_draws_any_title_at_any_size(plugin, size, title):
         f"SUMMARY:{title.replace(chr(10), chr(92) + 'n')}\r\nDTSTART:20261228T140000Z\r\nDTEND:20261228T150000Z",
         f"SUMMARY:{title.replace(chr(10), chr(92) + 'n')}\r\nDTSTART;VALUE=DATE:20261228",
     )
-    days = plugin.build_days([("url", "#b51a00")], [text], NOW, TZ, 16)
+    days = build(plugin, [("url", "#b51a00")], [text])
     image, _ = calendar_renderer.render_page(size, page(days), {})
     assert image.size == size and image.mode == "RGB"
 
@@ -139,7 +145,7 @@ def test_cats_only_move_when_the_rest_of_the_page_changes(plugin, monkeypatch):
     monkeypatch.setattr(plugin, "get_cat_image", new_cats)
 
     def refresh(**changes):
-        days = plugin.build_days([], [], NOW, TZ, 16)
+        days = build(plugin, [], [])
         data = {**page(days, temp_f=49, feels_like_f=39, humidity=96, condition_text="Rain"), **changes}
         return plugin.draw((1600, 1200), data, {"catMode": "room"}).tobytes()
 
@@ -154,7 +160,7 @@ def test_cats_only_move_when_the_rest_of_the_page_changes(plugin, monkeypatch):
 
 def test_current_hour_is_highlighted_across_all_days(plugin):
     def yellow_columns(hour):
-        data = {**page(plugin.build_days([], [], NOW, TZ, 16)), "now_hour": hour}
+        data = {**page(build(plugin, [], [])), "now_hour": hour}
         image, _ = calendar_renderer.render_page((1600, 1200), data, {})
         pixels = np.array(image)
         return np.flatnonzero((pixels == calendar_renderer.NOW_YELLOW).all(axis=2).any(axis=0))
@@ -190,7 +196,7 @@ def test_grid_and_highlights_survive_on_the_panel(plugin):
     """Lines must stay solid once reduced to the Inky Spectra 6 colours."""
     palette = Image.new("P", (1, 1))
     palette.putpalette([0, 0, 0, 208, 209, 210, 231, 222, 35, 205, 36, 37, 30, 29, 174, 29, 173, 35])
-    days = plugin.build_days([], [], NOW, TZ, 16)
+    days = build(plugin, [], [])
     image, _ = calendar_renderer.render_page((1600, 1200), page(days), {})
     panel = np.array(image.quantize(6, palette=palette, dither=Image.Dither.FLOYDSTEINBERG))
     grid = panel[120:1170, 740:1570]
@@ -253,7 +259,7 @@ def test_private_links_stay_out_of_the_log(plugin, monkeypatch, caplog):
     url = "webcal://cal.example.com/SECRET.ics?key=SECRET"
     assert plugin.download_calendar(url) is None
     assert plugin.fetch_weather({"latitude": "12.3456", "longitude": "65.4321"}, NOW) is None
-    plugin.build_days([(url, "#ff0000")], ["BEGIN:VCALENDAR\r\nSECRET"], NOW, TZ, 16)
+    build(plugin, [(url, "#ff0000")], ["BEGIN:VCALENDAR\r\nSECRET"])
     assert "cal.example.com" in caplog.text and "HTTP 404" in caplog.text
     assert "SECRET" not in caplog.text and "12.3456" not in caplog.text
 
@@ -265,7 +271,7 @@ def test_short_events_are_tall_enough_to_read(plugin):
         "SUMMARY:Next half\r\nDTSTART:20261228T153000Z\r\nDTEND:20261228T160000Z",
         "SUMMARY:Too early\r\nDTSTART:20261228T105500Z\r\nDTEND:20261228T110000Z",
     )
-    days = plugin.build_days([("url", "#b51a00")], [text], NOW, TZ, 16)
+    days = build(plugin, [("url", "#b51a00")], [text])
     events = {e["title"]: e for e in days[0]["timed_events"]}
     assert events["Half"]["width_pct"] == events["Next half"]["width_pct"] == 100
 
@@ -369,7 +375,7 @@ def test_line_moves_every_half_hour(plugin, monkeypatch, minute, line_at):
 
 @pytest.mark.parametrize("marker", ["yellow", "line", "outline"])
 def test_every_marker_highlights_the_hour_label(plugin, marker):
-    data = {**page(plugin.build_days([], [], NOW, TZ, 16)), "hour_marker": marker}
+    data = {**page(build(plugin, [], [])), "hour_marker": marker}
     image, _ = calendar_renderer.render_page((1600, 1200), data, {})
     gutter = np.array(image)[830:880, 684:726]
     assert (gutter == calendar_renderer.NOW_RED).all(axis=2).sum() > 300
@@ -377,12 +383,12 @@ def test_every_marker_highlights_the_hour_label(plugin, marker):
 
 def test_line_stays_visible_on_a_red_event(plugin):
     text = ics("SUMMARY:Dinner\r\nDTSTART:20261228T213000Z\r\nDTEND:20261228T233000Z")
-    days = plugin.build_days([("url", "#cd2425")], [text], NOW, TZ, 16)
+    days = build(plugin, [("url", "#cd2425")], [text])
     data = {**page(days), "hour_marker": "line", "now_time": 17.5}
     image, _ = calendar_renderer.render_page((1600, 1200), data, {})
     column = np.array(image)[:, 890]
     white = np.flatnonzero((column == 255).all(axis=1))
-    line = [y for y in white if 860 < y < 890]
+    line = [y for y in white if 850 < y < 880]
     assert len(line) == 4 and line[2] - line[1] == 4  # two edges around a 3 pixel line
 
 
@@ -465,7 +471,7 @@ def test_every_weather_layout_draws(plugin, monkeypatch, layout, dark, pct, curr
     # the forecast changes only the calendar, and the last hour still fits
     assert (plain[:, :674] == forecast[:, :674]).all()
     assert (plain[:, 674:] != forecast[:, 674:]).any()
-    assert (forecast[1179, 750:1560] != paper).any()
+    assert (forecast[1155:1165, 750:1560] != paper).all(axis=(1, 2)).any()
 
 
 @pytest.mark.parametrize("codes,feels,advice", [
@@ -525,3 +531,61 @@ def test_only_visible_weather_changes_redraw(plugin, monkeypatch):
     shown = refresh("compact", "true", before)
     assert refresh("compact", "true", slightly) == shown
     assert refresh("compact", "true", colder) != shown
+
+
+def event(title, start, end):
+    """An event in local time, given as day of the month and time."""
+    return (
+        f"SUMMARY:{title}\r\nDTSTART;TZID=America/New_York:202612{start}00"
+        f"\r\nDTEND;TZID=America/New_York:202612{end}00"
+    )
+
+
+@pytest.mark.parametrize("hour,events,settings,expected", [
+    (17, [], {}, (6, 22)),
+    (22, [], {}, (6, 23)),
+    (23, [], {}, (6, 24)),
+    (2, [], {}, (2, 22)),
+    (17, [("29T0430", "29T0700")], {}, (4, 22)),
+    (17, [("30T2200", "30T2230")], {}, (6, 23)),
+    (17, [("30T2000", "31T0000")], {}, (6, 24)),
+    (17, [("29T0900", "31T1500")], {}, (6, 22)),  # a trip doesn't show every night
+    (17, [("29T2300", "30T0200")], {}, (6, 24)),
+    (17, [], {"startHour": "0", "endHour": "24"}, (0, 24)),
+    (20, [], {"startHour": "20", "endHour": "8"}, (20, 21)),
+    (22, [("29T0430", "29T0700")], {"timeMode": "rolling", "hoursDisplay": "8"}, (16, 24)),
+    (12, [], {"timeMode": "rolling", "hoursDisplay": "8"}, (8, 16)),
+    (2, [], {"timeMode": "rolling", "hoursDisplay": "8"}, (0, 8)),
+])
+def test_range_stretches_to_what_matters(plugin, hour, events, settings, expected):
+    text = ics(*(event("Event", *times) for times in events))
+    days = plugin.build_days([("url", "#ff0000")], [text], NOW, TZ)
+    now = NOW.replace(hour=hour)
+    assert plugin.visible_hours({"startHour": "6", "endHour": "22", **settings}, now, days) == expected
+
+
+def test_events_up_to_midnight_are_shown(plugin):
+    text = ics(event("Party", "28T2000", "29T0000"), event("Overnight", "29T2100", "30T0200"))
+    days = build(plugin, [("url", "#ff0000")], [text])
+    assert [e["title"] for e in days[0]["timed_events"]] == ["Party"]
+    assert days[1]["timed_events"][0]["end_frac"] == 24
+    image, _ = calendar_renderer.render_page((1600, 1200), page(days), {})
+    assert (np.array(image)[1000:1150, 760:900] == (255, 0, 0)).all(axis=2).any()
+
+
+def test_hidden_events_take_up_no_room(plugin):
+    text = ics(event("Hidden", "28T0500", "28T0530"), event("Visible", "28T0500", "28T0700"))
+    shown = build(plugin, [("url", "#ff0000")], [text])[0]["timed_events"]
+    assert [(e["title"], e["width_pct"]) for e in shown] == [("Visible", 100)]
+
+
+@pytest.mark.parametrize("end,label", [(22, "10pm"), (24, "12am")])
+def test_end_time_is_labelled(plugin, monkeypatch, end, label):
+    drawn = []
+    original = calendar_renderer.TextStyle.draw
+    monkeypatch.setattr(calendar_renderer.TextStyle, "draw",
+                        lambda self, image, x, y, text, color: drawn.append((text, y)) or original(self, image, x, y, text, color))
+    data = {**page(build(plugin, [], [])), "end_hour": end, "total_hours": end - 6}
+    calendar_renderer.render_page((1600, 1200), data, {})
+    text, y = drawn[-1] if drawn[-1][0] == label else [d for d in drawn if d[0] == label][-1]
+    assert text == label and 1150 < y < 1182

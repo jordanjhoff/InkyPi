@@ -6,18 +6,29 @@
   <div class="form-group">
     <select name="timeMode" id="timeMode" class="form-input">
       <option value="fixed">Fixed</option>
-      <option value="rolling">Rolling (centered on now)</option>
+      <option value="rolling">Rolling (hours around now)</option>
     </select>
   </div>
   <div id="fixedOptions" class="form-group">
-    <span>Start hour (0–23) </span>
-    <input type="number" name="startHour" id="startHour" class="form-input" min="0" max="23" value="6">
-    <span>End hour (1–24) </span>
-    <input type="number" name="endHour" id="endHour" class="form-input" min="1" max="24" value="22">
+    <span>From </span>
+    <select name="startHour" id="startHour" class="form-input">
+      {% for h in range(0, 24) %}
+      <option value="{{ h }}"{% if h == 6 %} selected{% endif %}>{{ (h + 11) % 12 + 1 }} {{ "AM" if h < 12 else "PM" }}</option>
+      {% endfor %}
+    </select>
+    <span>To </span>
+    <select name="endHour" id="endHour" class="form-input">
+      {% for h in range(1, 25) %}
+      <option value="{{ h }}"{% if h == 22 %} selected{% endif %}>{{ (h + 11) % 12 + 1 }} {{ "AM" if h % 24 < 12 else "PM" }}{% if h == 24 %} (midnight){% endif %}</option>
+      {% endfor %}
+    </select>
+    <span>Shows extra hours when the current time or an event falls outside this range</span>
+    <span id="timeRangeWarning" style="display:none; color:#cd2425; font-weight:bold">“To” must be later than “From”</span>
   </div>
   <div id="rollingOptions" class="form-group" style="display:none">
     <span>Hours to display </span>
     <input type="number" name="hoursDisplay" id="hoursDisplay" class="form-input" min="4" max="24" value="16">
+    <span>Never goes past midnight, so late and early hours aren't centered</span>
   </div>
 </div>
 
@@ -233,6 +244,15 @@
     }
     document.getElementById('timeMode').addEventListener('change', updateTimeModeUI);
     updateTimeModeUI();
+
+    function checkTimeRange() {
+      const start = +document.getElementById('startHour').value;
+      const end   = +document.getElementById('endHour').value;
+      document.getElementById('timeRangeWarning').style.display = end > start ? 'none' : '';
+    }
+    document.getElementById('startHour').addEventListener('change', checkTimeRange);
+    document.getElementById('endHour').addEventListener('change', checkTimeRange);
+    checkTimeRange();
 
     calendars.forEach(({ url, color }) => addCalendarInput(url, color));
   });

@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import io
 import json
@@ -142,20 +143,9 @@ class CustomCalendar(BasePlugin):
             calendar_texts = [job.result() for job in calendar_jobs]
         downloaded = time.monotonic()
 
-        time_mode = settings.get("timeMode", "fixed")
-
-        if time_mode == "rolling":
-            hours_display = max(4, min(24, int(settings.get("hoursDisplay") or 16)))
-            start_hour = max(0, now.hour - hours_display // 2)
-            end_hour = start_hour + hours_display
-            if end_hour > 24:
-                end_hour = 24
-                start_hour = max(0, 24 - hours_display)
-        else:
-            start_hour = max(0, min(23, int(settings.get("startHour") or 6)))
-            end_hour = max(start_hour + 1, min(24, int(settings.get("endHour") or 22)))
-
-        days = self.build_days(urls_and_colors, calendar_texts, now, tz, end_hour - start_hour)
+        days = self.build_days(urls_and_colors, calendar_texts, now, tz)
+        start_hour, end_hour = self.visible_hours(settings, now, days)
+        self.layout_days(days, start_hour, end_hour)
         parsed = time.monotonic()
 
         marker = settings.get("hourMarker")
@@ -447,7 +437,36 @@ class CustomCalendar(BasePlugin):
             if url.strip()
         ]
 
-    def build_days(self, urls_and_colors, calendar_texts, now, tz, total_hours):
+    def visible_hours(self, settings, now, days):
+        """The first hour to show, and the hour to stop at."""
+        if settings.get("timeMode") == "rolling":
+            hours_display = max(4, min(24, int(settings.get("hoursDisplay") or 16)))
+            start = min(max(0, now.hour - hours_display // 2), 24 - hours_display)
+            return start, start + hours_display
+
+        start = max(0, min(23, int(settings.get("startHour") or 6)))
+        end = max(start + 1, min(24, int(settings.get("endHour") or 22)))
+        # Stretch to keep the current time and every event on the page. The rest
+        # of an event that runs past midnight doesn't count, or a trip of several
+        # days would always show all 24 hours.
+        start, end = min(start, now.hour), max(end, now.hour + 1)
+        for event in (event for day in days for event in day["timed_events"]):
+            if event["starts_here"]:
+                first = int(event["start_frac"])
+                last = math.ceil(event["end_frac"]) if event["ends_here"] else first + 1
+                start, end = min(start, first), max(end, last)
+        return start, end
+
+    def layout_days(self, days, start_hour, end_hour):
+        for day in days:
+            # events out of view must not take up room
+            visible = [
+                event for event in day["timed_events"]
+                if event["end_frac"] > start_hour and event["start_frac"] < end_hour
+            ]
+            day["timed_events"] = self.layout_lanes(visible, end_hour - start_hour)
+
+    def build_days(self, urls_and_colors, calendar_texts, now, tz):
         today = now.date()
         start_dt = tz.localize(datetime(today.year, today.month, today.day))
         end_dt = start_dt + timedelta(days=5)
@@ -482,11 +501,17 @@ class CustomCalendar(BasePlugin):
                         if clipped_end <= clipped_start:
                             continue
                         start_frac = clipped_start.hour + clipped_start.minute / 60.0
-                        end_frac = clipped_end.hour + clipped_end.minute / 60.0
+                        # midnight ends this day, rather than being its hour 0
+                        end_frac = (
+                            24.0 if clipped_end == day_end
+                            else clipped_end.hour + clipped_end.minute / 60.0
+                        )
                         timed_events.append({
                             **ev,
                             "start_frac": start_frac,
                             "end_frac": end_frac,
+                            "starts_here": ev_start_dt >= day_start,
+                            "ends_here": ev_end_dt <= day_end,
                             "start_label": clipped_start.strftime("%-I:%M %p"),
                             "end_label": clipped_end.strftime("%-I:%M %p"),
                         })
@@ -496,7 +521,7 @@ class CustomCalendar(BasePlugin):
                 "is_today": day_date == today,
                 "header": day_date.strftime("%a %-m/%-d"),
                 "all_day_events": all_day_events,
-                "timed_events": self.layout_lanes(timed_events, total_hours),
+                "timed_events": timed_events,
             })
 
         return days

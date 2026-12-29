@@ -100,6 +100,10 @@ html, body { height: 100%; overflow: hidden; }
   grid-template-columns: 52px repeat(5, 1fr);
   grid-template-rows: auto auto 1fr;
   height: 100%;
+  /* room for the end time below the last line */
+  position: relative;
+  box-sizing: border-box;
+  padding-bottom: calc(0.85em + 2px);
 }
 
 /* ── Column headers (row 1) ── */
@@ -166,6 +170,15 @@ html, body { height: 100%; overflow: hidden; }
   font-size: 0.85em;
   display: flex;
   align-items: flex-start;
+  line-height: 1;
+}
+
+/* hours are labelled where they start, so the last one needs its end too */
+.cc-end-label {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+  font-size: 0.85em;
   line-height: 1;
 }
 

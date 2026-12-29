@@ -199,6 +199,13 @@
       </div>
       {% endfor %}
 
+      <div class="cc-end-label">
+        {%- if end_hour % 24 == 0 -%}12am
+        {%- elif end_hour < 12 -%}{{ end_hour }}am
+        {%- elif end_hour == 12 -%}12pm
+        {%- else -%}{{ end_hour - 12 }}pm
+        {%- endif -%}
+      </div>
     </div><!-- .cc-grid -->
   </div><!-- .cc-right -->
 

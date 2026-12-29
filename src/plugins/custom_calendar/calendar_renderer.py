@@ -702,6 +702,7 @@ def _draw_forecast(image, day, box, vw, em, color, dark):
 def _draw_grid(image, data, box, vw, color, background):
     left, top, right, bottom = box
     em = 1.35 * vw
+    bottom -= 0.85 * em + 2  # room for the end time below the last line
     days = data["days"]
     col_w = (right - left - GUTTER_W) / len(days)
     columns = [left + GUTTER_W + i * col_w for i in range(len(days))]
@@ -762,6 +763,9 @@ def _draw_grid(image, data, box, vw, color, background):
             _draw_now_label(image, left, y, _hour_label(hour), 0.85 * em)
         else:
             hour_style.draw(image, left, y + 1, _hour_label(hour), color)
+
+    # hours are labelled where they start, so the last one needs its end too
+    hour_style.draw(image, left, bottom + 1, _hour_label(data["end_hour"]), color)
 
     now_visible = 0 <= data["now_hour"] - data["start_hour"] < total
     now_top = grid_top + (data["now_hour"] - data["start_hour"]) * row_h
